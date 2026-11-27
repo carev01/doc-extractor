@@ -57,6 +57,16 @@ rawHttp:
   maxFailureRate: 0.3             # abort when > this fraction fail (after minAttempts)
   minAttempts: 10                 # don't trip the guard on tiny sources
 
+# -- Pace for login-walled sources (behind an auth realm). Every request carries
+# one person's vendor session and is attributed to that account. 0 = off (the
+# profile's own pace). A gentle setting: maxConcurrency 1, requestDelay 1.0,
+# imageConcurrency 2 -- about 2-3x slower, so a ~1h Rubrik run spans several
+# ~1h SAML tokens and pauses more often for a fresh cookie.
+realmPacing:
+  maxConcurrency: 0               # pages in flight at once on a realm source
+  requestDelay: 0                 # seconds to wait before each page
+  imageConcurrency: 0             # parallel image downloads per page
+
 # -- Extraction safety / behavior tuning.
 extraction:
   # Auto-retry pages blocked by bot protection (Akamai/Cloudflare) when the

@@ -39,6 +39,10 @@ data:
   DOCEXTRACTOR_RAW_HTTP_CONCURRENCY: {{ (.Values.rawHttp | default dict).concurrency | default 8 | quote }}
   DOCEXTRACTOR_RAW_HTTP_MAX_FAILURE_RATE: {{ (.Values.rawHttp | default dict).maxFailureRate | default 0.3 | quote }}
   DOCEXTRACTOR_RAW_HTTP_MIN_ATTEMPTS: {{ (.Values.rawHttp | default dict).minAttempts | default 10 | quote }}
+  # Pace for login-walled sources (behind an auth realm); 0 = off.
+  DOCEXTRACTOR_REALM_MAX_CONCURRENCY: {{ (.Values.realmPacing | default dict).maxConcurrency | default 0 | quote }}
+  DOCEXTRACTOR_REALM_REQUEST_DELAY: {{ (.Values.realmPacing | default dict).requestDelay | default 0 | quote }}
+  DOCEXTRACTOR_REALM_IMAGE_CONCURRENCY: {{ (.Values.realmPacing | default dict).imageConcurrency | default 0 | quote }}
   # Extraction safety/behavior tuning. blockedRetryMaxPct: auto-retry bot-blocked
   # pages when at or below this % of total (0 disables). tocCollapse*: fail a run
   # instead of mass-removing when the rebuilt TOC collapses to < ratio of the

@@ -92,6 +92,19 @@ class Settings(BaseSettings):
     raw_http_max_failure_rate: float = 0.3
     raw_http_min_attempts: int = 10
 
+    # Pace for sources behind an auth realm (raw_http and Browserless content
+    # scrapes). Every request carries one person's vendor session, so the
+    # vendor's logs attribute the whole run to that account: fetch one page at
+    # a time with a pause before each, and cap a page's parallel image
+    # downloads. A profile that is already slower keeps its own pace, and public
+    # sources are unaffected. Off by default: 0 means no cap / no pause. A
+    # gentle setting is concurrency 1, delay 1.0 s, images 2 (roughly 2-3x
+    # slower: a ~1h Rubrik SaaS run becomes ~2.5-3h, spanning several ~1h
+    # SAML tokens, so expect more pauses for a fresh cookie).
+    realm_max_concurrency: int = 0
+    realm_request_delay: float = 0.0
+    realm_image_concurrency: int = 0
+
     # TOC-collapse guard — data-loss protection. If a run's rebuilt TOC has fewer
     # scrapable pages than ``toc_collapse_min_ratio`` of the source's currently-live
     # article count (and that prior count is at least ``toc_collapse_min_prior``),
