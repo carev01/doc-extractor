@@ -436,6 +436,21 @@ def _select_content_path(
     return "firecrawl"
 
 
+def _realm_pace(concurrency: int, delay: float, authenticated: bool) -> tuple[int, float]:
+    """The (concurrency, per-page delay) a content scrape runs at. A source
+    behind an auth realm is capped at ``realm_max_concurrency`` and waits at
+    least ``realm_request_delay`` before each page, since every request is
+    attributed to one person's vendor account. A profile that is already
+    gentler keeps its own values, and public sources are left alone. Both
+    settings default to 0, which leaves every source at its profile's pace."""
+    concurrency = max(1, concurrency)
+    if not authenticated:
+        return concurrency, delay
+    if settings.realm_max_concurrency > 0:
+        concurrency = min(concurrency, settings.realm_max_concurrency)
+    return concurrency, max(delay, settings.realm_request_delay)
+
+
 def _raw_failure_exceeded(attempted: int, failed: int) -> bool:
     """True when the raw_http run should abort: enough pages were attempted and
     the failure fraction exceeds the configured ceiling. Below
@@ -1017,6 +1032,24 @@ class FirecrawlService:
             return None
         return filename
 
+    async def _download_images(self, urls: list[str], article_dir, *, auth_cookies=None,
+                               user_agent=None, page_session=None) -> list[str | None]:
+        """Download a page's images concurrently, in order. On an authenticated
+        page (realm cookies) at most ``realm_image_concurrency`` run at once,
+        since each request is attributed to the account; 0 means no cap."""
+        limit = settings.realm_image_concurrency if auth_cookies else 0
+        gate = asyncio.Semaphore(limit) if limit > 0 else None
+
+        async def one(url: str):
+            if gate is None:
+                return await self._download_image(url, article_dir, auth_cookies=auth_cookies,
+                                                  user_agent=user_agent, page_session=page_session)
+            async with gate:
+                return await self._download_image(url, article_dir, auth_cookies=auth_cookies,
+                                                  user_agent=user_agent, page_session=page_session)
+
+        return list(await asyncio.gather(*(one(u) for u in urls)))
+
     async def _download_image(self, img_url: str, article_dir: str,
                               auth_cookies: list[dict] | None = None,
                               user_agent: str | None = None,
@@ -1456,12 +1489,10 @@ class FirecrawlService:
                 seen_src.add(full_src)
                 to_fetch.append((j, src, img.get("alt", ""), full_src))
 
-            # Download all of a page's images concurrently rather than one-by-one
-            # (the sequential round-trips dominated per-page processing time).
-            filenames = await asyncio.gather(
-                *(self._download_image(full_src, article_img_dir, auth_cookies=auth_cookies,
-                                       user_agent=image_user_agent, page_session=image_session)
-                  for (_, _, _, full_src) in to_fetch)
+            filenames = await self._download_images(
+                [full_src for (_, _, _, full_src) in to_fetch], article_img_dir,
+                auth_cookies=auth_cookies, user_agent=image_user_agent,
+                page_session=image_session,
             )
 
             for (j, src, alt, full_src), local_filename in zip(to_fetch, filenames):
@@ -1704,11 +1735,15 @@ class FirecrawlService:
         items = list(url_to_entry.items())
         total = len(items)
         completed = 0
-        chunk_size = max(1, settings.browserless_concurrency)
+        chunk_size, request_delay = _realm_pace(
+            settings.browserless_concurrency, 0.0, authenticated=auth_state is not None,
+        )
         client = httpx.AsyncClient(timeout=httpx.Timeout(160.0, connect=10.0))
 
         async def _render(url: str, entry: dict):
             try:
+                if request_delay:
+                    await asyncio.sleep(request_delay)
                 # A per-entry selector (e.g. a changelog page split into two
                 # section documents) overrides the run-wide content_spec.
                 selector = _content_selector_for(entry, content_spec)
@@ -1875,8 +1910,11 @@ class FirecrawlService:
             )
             await db.commit()
 
-        chunk_size = max(1, getattr(profile, "raw_http_concurrency", settings.raw_http_concurrency))
-        request_delay = float(getattr(profile, "raw_http_request_delay", 0) or 0)
+        chunk_size, request_delay = _realm_pace(
+            getattr(profile, "raw_http_concurrency", settings.raw_http_concurrency),
+            float(getattr(profile, "raw_http_request_delay", 0) or 0),
+            authenticated=bool(auth_cookies),
+        )
         retry_statuses = getattr(profile, "raw_http_retry_statuses", None)
         raw_user_agent = getattr(profile, "raw_user_agent", None)
         # A profile whose head-level "revision" date is really a site publish
