@@ -40,6 +40,10 @@ class DocFxProfile:
         # DocFX emits a generator meta tag.
         if 'content="docfx' in lower:
             return True
+        # The modern template emits no generator meta, only docfx:* metas
+        # (docfx:tocrel, docfx:rel) and its docfx.min.js bundle.
+        if 'name="docfx:' in lower or "docfx.min.js" in lower:
+            return True
         # The Open-Publishing platform (learn.microsoft.com) emits ms.* <meta>
         # tags AND data-bi-name telemetry attributes. The head <meta ms.*> tags
         # don't survive a JS render (Firecrawl returns the rendered DOM, where
@@ -55,7 +59,9 @@ class DocFxProfile:
         host = urlparse(root_url).netloc
         return await json_toc(
             scraper, toc_url,
-            items_key="items", children_key="children",
+            # Microsoft Learn nests under "children"; the modern DocFX template
+            # (AvePoint Graph API) nests under "items", like the root list.
+            items_key="items", children_key=("children", "items"),
             title_keys=("toc_title", "name", "title"), href_key="href",
             host_allow={host} if host else None,
             strip_query=True,

@@ -322,7 +322,7 @@ def parse_json_toc(
     base_url: str,
     *,
     items_key: str | None,
-    children_key: str,
+    children_key: str | tuple[str, ...],
     title_keys: tuple[str, ...],
     href_key: str,
     host_allow: set[str] | None = None,
@@ -353,6 +353,9 @@ def parse_json_toc(
         Drop the query string from resolved URLs (DocFX appends breadcrumb
         ``?toc=…&bc=…`` hints that aren't part of the canonical page URL).
     """
+    # A tuple of keys is tried in order (modern DocFX nests under ``items``,
+    # Microsoft Learn under ``children``).
+    children_keys = (children_key,) if isinstance(children_key, str) else tuple(children_key)
     roots = data.get(items_key, []) if (items_key and isinstance(data, dict)) else data
     out: list[TocEntry] = []
 
@@ -383,7 +386,7 @@ def parse_json_toc(
             if not isinstance(node, dict):
                 continue
             url = resolve(node.get(href_key))
-            kids = node.get(children_key) or []
+            kids = next((node[k] for k in children_keys if node.get(k)), [])
             title = title_of(node) or (url or "")
             if not title and not kids:
                 continue
@@ -403,7 +406,7 @@ async def json_toc(
     toc_url: str,
     *,
     items_key: str | None,
-    children_key: str,
+    children_key: str | tuple[str, ...],
     title_keys: tuple[str, ...],
     href_key: str,
     base_url: str | None = None,
