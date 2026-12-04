@@ -88,3 +88,14 @@ async def test_map_urls_accepts_v2_link_objects():
 
     assert await svc.map_urls("https://x.example/docs/") == [
         "https://x.example/docs/a", "https://x.example/docs/b"]
+
+
+def test_modern_docfx_is_detected_from_firecrawls_rendered_dom():
+    # Unauthenticated sources are detected on Firecrawl's rendered HTML, which
+    # drops every <meta> and <script>, so no "docfx" string survives. The
+    # template's <body data-yaml-mime> attribute does.
+    rendered = ('<!DOCTYPE html><html data-bs-theme="light">'
+                '<body class="tex2jax_ignore" data-layout="" data-yaml-mime="">'
+                '<header><nav id="autocollapse" class="navbar"></nav></header>'
+                '<div class="content"><article>Body</article></div></body></html>')
+    assert DocFxProfile().detect(rendered, ROOT)
