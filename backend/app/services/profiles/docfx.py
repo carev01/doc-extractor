@@ -44,6 +44,11 @@ class DocFxProfile:
         # (docfx:tocrel, docfx:rel) and its docfx.min.js bundle.
         if 'name="docfx:' in lower or "docfx.min.js" in lower:
             return True
+        # Those don't survive Firecrawl's rendered DOM (metas and scripts are
+        # dropped, and unauthenticated sources are detected on it); the modern
+        # template's <body data-yaml-mime> attribute does. YamlMime is DocFX's.
+        if "data-yaml-mime=" in lower:
+            return True
         # The Open-Publishing platform (learn.microsoft.com) emits ms.* <meta>
         # tags AND data-bi-name telemetry attributes. The head <meta ms.*> tags
         # don't survive a JS render (Firecrawl returns the rendered DOM, where
