@@ -744,7 +744,14 @@ class FirecrawlService:
             )
             resp.raise_for_status()
             body = resp.json()
-            urls: list[str] = body.get("links") or body.get("data") or []
+            # v2 returns link objects ({"url", "title", ...}); older builds
+            # returned bare strings. Accept both, dropping entries with no URL.
+            urls = [
+                u if isinstance(u, str) else u.get("url")
+                for u in (body.get("links") or body.get("data") or [])
+                if isinstance(u, (str, dict))
+            ]
+            urls = [u for u in urls if u]
             if urls:
                 return urls
             logger.info("Firecrawl /v2/map returned empty list for %s — trying sitemap fallback", root_url)
