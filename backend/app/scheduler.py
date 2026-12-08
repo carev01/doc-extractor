@@ -33,7 +33,7 @@ async def run_tick_once() -> None:
             return
         try:
             result = await tick(db)
-            if result["enqueued"] or result["reaped"]:
+            if result["enqueued"] or result["reaped"] or result["backlog_drain"]:
                 logger.info("Tick: %s", result)
         finally:
             await db.execute(

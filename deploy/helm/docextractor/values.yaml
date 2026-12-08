@@ -62,6 +62,13 @@ rawHttp:
 # profile's own pace). A gentle setting: maxConcurrency 1, requestDelay 1.0,
 # imageConcurrency 2 -- about 2-3x slower, so a ~1h Rubrik run spans several
 # ~1h SAML tokens and pauses more often for a fresh cookie.
+# -- Daily backlog drain: once a day (at/after hourUtc) the scheduler queues an
+# image-description run and/or a PDF escalation retry for every source with that
+# backlog. Runs show in history with trigger "maintenance".
+backlogDrain:
+  enabled: true
+  hourUtc: 1                      # before the Tier jobs' 02:00 UTC slot
+
 realmPacing:
   maxConcurrency: 0               # pages in flight at once on a realm source
   requestDelay: 0                 # seconds to wait before each page

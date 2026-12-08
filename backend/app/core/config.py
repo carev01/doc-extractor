@@ -1,5 +1,6 @@
 """Application configuration."""
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -101,6 +102,11 @@ class Settings(BaseSettings):
     # gentle setting is concurrency 1, delay 1.0 s, images 2 (roughly 2-3x
     # slower: a ~1h Rubrik SaaS run becomes ~2.5-3h, spanning several ~1h
     # SAML tokens, so expect more pauses for a fresh cookie).
+    # Daily backlog drain (scheduler): once a day, at/after this UTC hour, queue
+    # a "Describe missing images" (enrich) run and/or a PDF "Retry escalation"
+    # run for every source with that backlog. See app/services/backlog_drain.py.
+    backlog_drain_enabled: bool = True
+    backlog_drain_hour_utc: int = Field(default=1, ge=0, le=23)
     realm_max_concurrency: int = 0
     realm_request_delay: float = 0.0
     realm_image_concurrency: int = 0

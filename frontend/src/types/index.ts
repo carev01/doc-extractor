@@ -161,7 +161,7 @@ export interface ExtractionRun {
   vendor_name?: string;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "paused";
   control?: "cancel" | "pause" | null;
-  trigger?: "manual" | "scheduled";
+  trigger?: "manual" | "scheduled" | "maintenance";
   kind?: string;
   /** Completed PDF run whose VLM escalation failed — eligible for retry. */
   escalation_warning?: boolean;

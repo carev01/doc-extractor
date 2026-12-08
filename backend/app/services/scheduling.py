@@ -15,6 +15,7 @@ from app.models.extraction_run import ExtractionRun, RunStatus
 from app.models.job import Job
 from app.models.job_run import JobRun, JobRunStatus
 from app.models.source import DocumentationSource
+from app.services.backlog_drain import maybe_drain_backlogs
 from app.services.bulk_extract import realm_blocks_extraction
 from app.services.cron import compute_next_run
 from app.services.job_coverage import resolve_sources
@@ -221,8 +222,18 @@ async def tick(db: AsyncSession, now: datetime | None = None) -> dict:
         if job_run is not None and job_run.sources_total > 0:
             enqueued += 1
 
+    # After the job fan-out, so a firing's own runs queue ahead of the drain.
+    try:
+        backlog = await maybe_drain_backlogs(db, now)
+    except Exception:
+        # Never let the drain take job firing / reconciliation down with it.
+        logger.exception("Daily backlog drain failed")
+        await db.rollback()
+        backlog = None
+
     return {
         "reaped": reaped, "enqueued": enqueued, "due": len(due),
+        "backlog_drain": backlog,
         "reconciled": reconciled,
         "reaped_exports": reaped_exports,
     }
