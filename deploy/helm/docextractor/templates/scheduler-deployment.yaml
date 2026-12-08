@@ -14,6 +14,9 @@ spec:
       labels:
         {{- include "docextractor.selectorLabels" (dict "ctx" . "component" "scheduler") | nindent 8 }}
     spec:
+      {{- if (.Values.enricher | default dict).enabled }}
+      serviceAccountName: {{ .Release.Name }}-scheduler
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
