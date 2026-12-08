@@ -114,3 +114,45 @@ def test_content_scopes_article_and_drops_chrome():
     assert "In this article" not in out               # mini-TOC dropped
     assert "Send feedback" not in out                 # footer dropped
     assert "Planning and Preparation" not in out      # sidebar outside scope
+
+
+# ── Scoping without parsing the whole nav (pages are 1.4 MB) ─────────────────
+
+def _big_page(nav_items=12000):
+    nav = "".join(f'<li><a href="p{i}.html">Page {i}</a></li>' for i in range(nav_items))
+    return PAGE.replace("<body>", f'<body><div class="huge-nav"><ul>{nav}</ul></div>', 1)
+
+
+def test_extract_content_matches_the_full_parse_exactly():
+    # Any byte of difference would flag every Veeam page "updated" next run.
+    p = PrerenderedTocProfile()
+    cfg = p.content_config()
+    for page in (PAGE, _big_page(50)):
+        assert p.extract_content_html(page, ROOT) == scope_content_html(
+            page, ROOT, cfg["includeTags"], cfg["excludeTags"])
+
+
+def test_extract_content_falls_back_without_the_article_marker():
+    p = PrerenderedTocProfile()
+    page = PAGE.replace("js-page-article", "js-other")
+    assert p.extract_content_html(page, ROOT) is None
+
+
+def test_extract_content_skips_the_nav_quickly():
+    import time
+    page = _big_page()
+    start = time.perf_counter()
+    out = PrerenderedTocProfile().extract_content_html(page, ROOT)
+    assert "data protection solution" in out
+    assert time.perf_counter() - start < 0.25   # a full parse takes ~1 s
+
+
+def test_an_article_marker_inside_a_script_or_comment_is_not_the_cut():
+    p = PrerenderedTocProfile()
+    cfg = p.content_config()
+    decoy = ('<script>var t = \'<article class="js-page-article">decoy</article>\';</script>'
+             '<!-- <article class="js-page-article">old</article> -->')
+    page = PAGE.replace("<body>", "<body>" + decoy, 1)
+    out = p.extract_content_html(page, ROOT)
+    assert out == scope_content_html(page, ROOT, cfg["includeTags"], cfg["excludeTags"])
+    assert "decoy" not in out and "old" not in out
