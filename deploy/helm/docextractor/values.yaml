@@ -65,6 +65,11 @@ rawHttp:
 # -- Daily backlog drain: once a day (at/after hourUtc) the scheduler queues an
 # image-description run and/or a PDF escalation retry for every source with that
 # backlog. Runs show in history with trigger "maintenance".
+# -- Extraction lanes in the worker: 2 runs a side lane for browser-free sources
+# (plain HTTP only, no login realm, no PDF) beside the main one, never two runs of
+# one vendor at once; 1 = one extraction at a time.
+workerExtractionLanes: 2
+
 backlogDrain:
   enabled: true
   hourUtc: 1                      # before the Tier jobs' 02:00 UTC slot
@@ -182,7 +187,9 @@ replicas:
 
 resources:
   backend:   { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
-  worker:    { requests: { cpu: 100m, memory: 512Mi }, limits: { cpu: "2", memory: 4Gi } }  # large PDFs (88MB+ docling) need headroom
+  # 6Gi: large PDFs (88MB+ docling) need headroom, and the side extraction lane
+  # (workerExtractionLanes: 2) can run a second extraction beside the main one.
+  worker:    { requests: { cpu: 100m, memory: 512Mi }, limits: { cpu: "2", memory: 6Gi } }
   scheduler: { requests: { cpu: 50m,  memory: 128Mi }, limits: { cpu: 250m, memory: 256Mi } }
   frontend:  { requests: { cpu: 25m,  memory: 32Mi },  limits: { cpu: 100m, memory: 128Mi } }
   postgres:  { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }

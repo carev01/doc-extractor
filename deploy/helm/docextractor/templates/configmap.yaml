@@ -39,6 +39,7 @@ data:
   DOCEXTRACTOR_RAW_HTTP_CONCURRENCY: {{ (.Values.rawHttp | default dict).concurrency | default 8 | quote }}
   DOCEXTRACTOR_RAW_HTTP_MAX_FAILURE_RATE: {{ (.Values.rawHttp | default dict).maxFailureRate | default 0.3 | quote }}
   DOCEXTRACTOR_RAW_HTTP_MIN_ATTEMPTS: {{ (.Values.rawHttp | default dict).minAttempts | default 10 | quote }}
+  DOCEXTRACTOR_WORKER_EXTRACTION_LANES: {{ .Values.workerExtractionLanes | default 2 | quote }}
   # Daily backlog drain (scheduler): queue "Describe missing images" / PDF
   # "Retry escalation" runs for every source with that backlog, once a day.
   {{- $drain := .Values.backlogDrain | default dict }}

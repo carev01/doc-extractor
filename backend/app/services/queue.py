@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import exists, func, or_, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +12,7 @@ from app.core.config import settings
 from app.core.sql import any_of
 from app.models.extraction_run import ExtractionRun, RunStatus
 from app.models.export_job import ExportJob, ExportStatus
+from app.models.product import Product
 from app.models.source import DocumentationSource, SourceStatus
 
 
@@ -67,7 +69,7 @@ async def enqueue_run(
 
 
 async def claim_next_run(
-    db: AsyncSession, worker_id: str
+    db: AsyncSession, worker_id: str, *, side_lane: bool = False
 ) -> ExtractionRun | None:
     """Atomically claim the oldest *ready* pending run, or None if none is ready.
 
@@ -79,10 +81,44 @@ async def claim_next_run(
     Ready runs are ordered by coalesce(next_attempt_at, created_at): fresh runs
     keep FIFO order, and a requeued run sorts to the back (its next_attempt_at is
     later than the others' created_at).
+
+    No lane claims a run of a vendor that already has a RUNNING run, so a second
+    lane never doubles the request rate on one vendor's site. ``side_lane``
+    restricts the claim to what may run beside the main lane: extract/enrich runs
+    of a browser-free platform (no Firecrawl/Browserless — see
+    ``registry.browser_free_platforms``), without a login realm (logins go through
+    Browserless) and not a PDF (docling's memory). The worker serializes claims
+    across its lanes, which is what makes the vendor check race-free.
     """
     now = datetime.now(timezone.utc)
-    result = await db.execute(
+    src = aliased(DocumentationSource)
+    prod = aliased(Product)
+    busy_src = aliased(DocumentationSource)
+    busy_prod = aliased(Product)
+    busy_run = aliased(ExtractionRun)
+    vendor_busy = (
+        select(busy_run.id)
+        .join(busy_src, busy_src.id == busy_run.source_id)
+        .join(busy_prod, busy_prod.id == busy_src.product_id)
+        .where(busy_run.status == RunStatus.RUNNING, busy_prod.vendor_id == prod.vendor_id)
+        .exists()
+    )
+    query = (
         select(ExtractionRun)
+        .join(src, src.id == ExtractionRun.source_id)
+        .join(prod, prod.id == src.product_id)
+        .where(~vendor_busy)
+    )
+    if side_lane:
+        from app.services.profiles.registry import browser_free_platforms
+        query = query.where(
+            ExtractionRun.kind.in_(("extract", "enrich")),
+            src.platform.in_(browser_free_platforms()),
+            src.auth_realm_id.is_(None),
+            src.source_type != "pdf",
+        )
+    result = await db.execute(
+        query
         .where(
             ExtractionRun.status == RunStatus.PENDING,
             or_(
@@ -97,7 +133,7 @@ async def claim_next_run(
             ),
         )
         .order_by(func.coalesce(ExtractionRun.next_attempt_at, ExtractionRun.created_at))
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=ExtractionRun, skip_locked=True)
         .limit(1)
     )
     run = result.scalar_one_or_none()

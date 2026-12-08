@@ -39,6 +39,8 @@ class GroupedNavProfile:
     name = "grouped_nav"
     # Tree and bodies are both static HTML; fetch directly, no render.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     MAX_NODES = 5000  # safety bound on tree size
 

@@ -44,6 +44,8 @@ class ZoominProfile:
     # Content comes from the JSON API (extract_content_html unwraps topic_html),
     # fetched per-entry via the entry's content_url — see module docstring.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     def detect(self, root_html: str, root_url: str) -> bool:
         return "zDocsWebClient" in root_html or "zoominsoftware" in root_html

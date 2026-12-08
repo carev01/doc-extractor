@@ -191,6 +191,8 @@ class Document360Profile:
     # fetches each page (with the realm's auth cookies) and extract_content_html
     # scopes to that container.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     # Backoff/politeness for large KBs (Securiti is ~2,600 pages). Document360
     # (Cloudflare-fronted) rate-limits a fast parallel sweep with sporadic

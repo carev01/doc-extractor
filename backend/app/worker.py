@@ -1,8 +1,10 @@
 """Worker process: claim pending extraction runs and export jobs and execute them.
 
-Two lanes run concurrently in one process: extractions one at a time, and
-exports one at a time beside them (generation runs on a thread). They exclude
-each other per source only — see queue.claim_next_export / claim_next_run.
+Lanes run concurrently in one process: the main extraction lane (any run), a
+side extraction lane (browser-free sources only, see claim_next_run; off when
+``worker_extraction_lanes`` is 1), and exports one at a time beside them
+(generation runs on a thread). Extractions and exports exclude each other per
+source; no two extraction runs of one vendor run at once.
 
 Run with: python -m app.worker
 """
@@ -13,6 +15,7 @@ import logging
 import socket
 import threading
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
@@ -45,28 +48,51 @@ WORKER_ID = socket.gethostname()
 _EXPORT_LANE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "export_lane", default=False
 )
+# The extraction run whose work is executing in this context. Set by the lane
+# for the run's duration; tasks and asyncio.to_thread inherit it, so each run's
+# _RunLogHandler keeps only its own records while two lanes run at once.
+_RUN_ID: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
+    "extraction_run_id", default=None
+)
+# Claims from the two extraction lanes are serialized: claim_next_run's "vendor
+# already running" check is only race-free if one claim commits before the next.
+# One lock per event loop (an asyncio.Lock is bound to the loop that uses it).
+_CLAIM_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _claim_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _CLAIM_LOCKS.get(loop)
+    if lock is None:
+        lock = _CLAIM_LOCKS[loop] = asyncio.Lock()
+    return lock
 
 
 class _RunLogHandler(logging.Handler):
     """Buffers formatted log records so the worker can persist a run's logs.
 
-    The extraction lane handles one run at a time, so this is attached to the
-    root logger for the duration of a single run and detached afterwards.
-    Records emitted from the export lane, which runs concurrently, are skipped
-    so they don't land in the run's log. Thread-safe drain (logging may emit
+    Attached to the root logger for the duration of a single run and detached
+    afterwards. With ``run_id`` it keeps only records emitted in that run's
+    context (``_RUN_ID``), so two extraction lanes don't swap log lines; records
+    from the export lane are always skipped. Thread-safe drain (logging may emit
     from worker threads).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, run_id: uuid.UUID | None = None) -> None:
         super().__init__(level=logging.INFO)
         self.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
         )
         self._lock = threading.Lock()
         self._buf: list[str] = []
+        self._run_id = run_id
 
     def emit(self, record: logging.LogRecord) -> None:
         if _EXPORT_LANE.get():
+            return
+        if self._run_id is not None and _RUN_ID.get() != self._run_id:
             return
         try:
             line = self.format(record)
@@ -156,23 +182,28 @@ async def run_one(claim_session_factory=None, work_session_factory=None) -> bool
     return await run_one_export(claim_session_factory, work_session_factory)
 
 
-async def run_one_extraction(claim_session_factory=None, work_session_factory=None) -> bool:
-    """Claim and execute one extraction run. Returns True if a run was handled."""
+async def run_one_extraction(claim_session_factory=None, work_session_factory=None,
+                             *, side_lane: bool = False) -> bool:
+    """Claim and execute one extraction run (on the side lane, only a run that may
+    go beside the main one). Returns True if a run was handled."""
     claim_session_factory = claim_session_factory or async_session
     work_session_factory = work_session_factory or async_session
 
     # Claim an extraction run — open, claim, close.
-    async with claim_session_factory() as db:
-        run = await claim_next_run(db, WORKER_ID)
+    async with _claim_lock(), claim_session_factory() as db:
+        run = await claim_next_run(db, WORKER_ID, side_lane=side_lane)
         run_id = run.id if run else None
         source_id = run.source_id if run else None
         run_kind = run.kind if run else None
     # claim session is now closed.
 
     if run_id is not None:
+        # Everything below — and every task/thread it starts — runs in this
+        # run's context, which is how its log handler tells its records apart.
+        run_token = _RUN_ID.set(run_id)
         hb = asyncio.create_task(_heartbeat(run_id, work_session_factory))
         # Capture this run's logs into extraction_runs.log_text for the UI.
-        log_handler = _RunLogHandler()
+        log_handler = _RunLogHandler(run_id)
         root_logger = logging.getLogger()
         root_logger.addHandler(log_handler)
         flush = asyncio.create_task(_flush_logs(run_id, log_handler, work_session_factory))
@@ -247,6 +278,7 @@ async def run_one_extraction(claim_session_factory=None, work_session_factory=No
             root_logger.removeHandler(log_handler)
             # Final flush of anything buffered after the last interval tick.
             await _flush_once(run_id, log_handler, work_session_factory)
+            _RUN_ID.reset(run_token)
         return True
     return False
 
@@ -301,14 +333,23 @@ async def _lane(name: str, step, *, maintenance: bool = False) -> None:
             await asyncio.sleep(POLL_INTERVAL)
 
 
+def _lanes() -> list[tuple]:
+    """(name, step, maintenance) for each lane this worker runs."""
+    lanes: list[tuple] = [("extraction", run_one_extraction, True)]
+    if settings.worker_extraction_lanes >= 2:
+        lanes.append(("extraction-side", lambda: run_one_extraction(side_lane=True), False))
+    lanes.append(("export", run_one_export, False))
+    return lanes
+
+
 async def main_loop() -> None:
-    logger.info("Worker %s started", WORKER_ID)
-    # Each lane is its own task, so the export lane's context var stays out of
-    # the extraction lane. Maintenance rides the extraction lane, as before.
-    await asyncio.gather(
-        _lane("extraction", run_one_extraction, maintenance=True),
-        _lane("export", run_one_export),
-    )
+    logger.info("Worker %s started (%d extraction lane(s))", WORKER_ID,
+                settings.worker_extraction_lanes)
+    # Each lane is its own task, so a lane's context vars stay out of the
+    # others. Maintenance rides the main extraction lane, as before.
+    await asyncio.gather(*(
+        _lane(name, step, maintenance=maintenance) for name, step, maintenance in _lanes()
+    ))
 
 
 if __name__ == "__main__":

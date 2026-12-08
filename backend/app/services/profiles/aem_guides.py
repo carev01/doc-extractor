@@ -49,6 +49,8 @@ class AemGuidesProfile:
     name = "aem_guides"
     # Whole nav + bodies are static HTML; fetch directly, no render.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
     raw_http_concurrency = 1
     raw_http_request_delay = 2.0
     slug_versions = True

@@ -212,6 +212,8 @@ def _overlay(base: list, extra: list) -> None:
 class OxygenWebhelpProfile:
     name = "oxygen_webhelp"
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
     # WAF pacing (read by the raw-HTTP content path).
     raw_http_concurrency = 2
     raw_http_request_delay = 0.3

@@ -34,6 +34,8 @@ class DocFxProfile:
     name = "docfx"
     # Article bodies render as static HTML under .content (see content_config).
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     def detect(self, root_html: str, root_url: str) -> bool:
         lower = root_html.lower()

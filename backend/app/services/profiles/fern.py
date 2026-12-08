@@ -129,6 +129,8 @@ def _toc_from_nav(nodes, origin: str) -> list[TocEntry]:
 class FernProfile:
     name = "fern"
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     def detect(self, root_html: str, root_url: str) -> bool:
         # The sidebar hook plus the article hook together are distinctive to Fern.
