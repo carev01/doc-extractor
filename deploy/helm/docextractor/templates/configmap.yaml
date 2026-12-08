@@ -39,6 +39,12 @@ data:
   DOCEXTRACTOR_RAW_HTTP_CONCURRENCY: {{ (.Values.rawHttp | default dict).concurrency | default 8 | quote }}
   DOCEXTRACTOR_RAW_HTTP_MAX_FAILURE_RATE: {{ (.Values.rawHttp | default dict).maxFailureRate | default 0.3 | quote }}
   DOCEXTRACTOR_RAW_HTTP_MIN_ATTEMPTS: {{ (.Values.rawHttp | default dict).minAttempts | default 10 | quote }}
+  # Daily backlog drain (scheduler): queue "Describe missing images" / PDF
+  # "Retry escalation" runs for every source with that backlog, once a day.
+  {{- $drain := .Values.backlogDrain | default dict }}
+  # `default` would turn an explicit false / hour 0 into the default, hence hasKey.
+  DOCEXTRACTOR_BACKLOG_DRAIN_ENABLED: {{ if hasKey $drain "enabled" }}{{ $drain.enabled | quote }}{{ else }}"true"{{ end }}
+  DOCEXTRACTOR_BACKLOG_DRAIN_HOUR_UTC: {{ if hasKey $drain "hourUtc" }}{{ $drain.hourUtc | quote }}{{ else }}"1"{{ end }}
   # Pace for login-walled sources (behind an auth realm); 0 = off.
   DOCEXTRACTOR_REALM_MAX_CONCURRENCY: {{ (.Values.realmPacing | default dict).maxConcurrency | default 0 | quote }}
   DOCEXTRACTOR_REALM_REQUEST_DELAY: {{ (.Values.realmPacing | default dict).requestDelay | default 0 | quote }}
