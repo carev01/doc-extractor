@@ -1,9 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { Vendor, Tier } from "../types";
 import { listAllVendors, createVendor, updateVendor, deleteVendor, listTiers, setVendorsTier } from "../api/client";
 import { apiError } from "../api/errors";
 import BulkImport from "./BulkImport";
 import type { Access } from "../access";
+import {
+  age, filterAndSort, siteLabel, tierCounts,
+  type TierFilter, type VendorSort, type VendorSortKey,
+} from "../vendorsView";
 
 interface Props {
   onSelect: (vendor: Vendor) => void;
@@ -11,36 +15,17 @@ interface Props {
   access: Access;
 }
 
-export default function VendorList({ onSelect, selectedId, access }: Props) {
-  // Vendor create/rename/delete and the CSV import are all admin-only on the
-  // server (require_admin), so a non-admin got controls that could only 403.
-  // Rows stay clickable for everyone — that is how you reach the doc viewer.
-  const canManage = access.canManageVendors;
-  const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [name, setName] = useState("");
-  const [website, setWebsite] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [showImport, setShowImport] = useState(false);
-  // Tiers are admin-only on the server (/api/tiers), so only admins load them.
-  const isAdmin = access.isAdmin;
-  const [tiers, setTiers] = useState<Tier[]>([]);
-  const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [tierMenu, setTierMenu] = useState(false);
-  const tierBarRef = useRef<HTMLDivElement>(null);
-  const tierToggleRef = useRef<HTMLButtonElement>(null);
+type Dialog = { mode: "add" } | { mode: "edit"; vendor: Vendor } | null;
 
-  // Close the Set-tier menu on an outside click or Escape.
+/** Close a popover on an outside click or Escape. */
+function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
   useEffect(() => {
-    if (!tierMenu) return;
+    if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (tierBarRef.current && !tierBarRef.current.contains(e.target as Node)) setTierMenu(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setTierMenu(false);
-        tierToggleRef.current?.focus();
-      }
+      if (e.key === "Escape") close();
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -48,247 +33,481 @@ export default function VendorList({ onSelect, selectedId, access }: Props) {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [tierMenu]);
+  }, [open, ref, close]);
+}
 
-  // Every vendor list refresh also drops ticks for vendors that are gone.
-  const loadedVendors = useCallback((list: Vendor[]) => {
-    setVendors(list);
-    const ids = new Set(list.map((v) => v.id));
-    setChecked((prev) => (prev.size === 0 || [...prev].every((id) => ids.has(id)) ? prev : new Set([...prev].filter((id) => ids.has(id)))));
+/** A tier pill that opens a menu of tiers; picking one calls onPick.
+ *  ``current`` undefined = no current value (bulk: every choice applies). */
+function TierPicker({ tiers, current, onPick, label }: {
+  tiers: Tier[];
+  current?: string | null;
+  onPick: (tierId: string | null) => void;
+  label: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, ref, close);
+  const pick = (id: string | null) => {
+    setOpen(false);
+    if (id !== current) onPick(id);
+  };
+  return (
+    <div className="tier-picker" ref={ref} onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        className={`tier-pill${current === null ? " is-empty" : ""}${current === undefined ? " is-action" : ""}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {label}
+        <span aria-hidden="true" className="tier-caret">▾</span>
+      </button>
+      {open && (
+        <ul className="tier-menu" role="menu">
+          {tiers.map((t) => (
+            <li key={t.id} role="none">
+              <button type="button" role="menuitemradio" aria-checked={t.id === current} onClick={() => pick(t.id)}>
+                {t.name}
+              </button>
+            </li>
+          ))}
+          <li role="none">
+            <button type="button" role="menuitemradio" aria-checked={current === null} onClick={() => pick(null)}>
+              No tier
+            </button>
+          </li>
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Add or edit a vendor's name and website. */
+function VendorDialog({ dialog, onClose, onSaved }: {
+  dialog: NonNullable<Dialog>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const editing = dialog.mode === "edit" ? dialog.vendor : null;
+  const [name, setName] = useState(editing?.name ?? "");
+  const [website, setWebsite] = useState(editing?.website ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSaving(true);
+    setError("");
+    try {
+      if (editing) await updateVendor(editing.id, { name: name.trim(), website: website.trim() });
+      else await createVendor({ name: name.trim(), website: website.trim() || undefined });
+      onSaved();
+    } catch (err) {
+      setError(apiError(err, editing ? "Couldn't save the vendor" : "Couldn't add the vendor"));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="overlay-backdrop" onMouseDown={onClose}>
+      <form
+        className="vendor-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="vendor-dialog-title"
+        onMouseDown={(e) => e.stopPropagation()}
+        onSubmit={submit}
+      >
+        <h3 id="vendor-dialog-title">{editing ? `Edit ${editing.name}` : "Add vendor"}</h3>
+        {error && <div className="error">{error}</div>}
+        <label>
+          <span className="field-label">Name</span>
+          <input autoFocus type="text" value={name} onChange={(e) => setName(e.target.value)} required />
+        </label>
+        <label>
+          <span className="field-label">Website <span className="field-hint">optional</span></span>
+          <input type="url" placeholder="https://" value={website} onChange={(e) => setWebsite(e.target.value)} />
+        </label>
+        <div className="vendor-dialog-actions">
+          <button type="button" className="btn-secondary-sm" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn-primary-sm" disabled={saving || !name.trim()}>
+            {saving ? "Saving…" : editing ? "Save changes" : "Add vendor"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+const COLUMNS: { key: VendorSortKey; label: string; numeric?: boolean; adminOnly?: boolean }[] = [
+  { key: "name", label: "Name" },
+  { key: "website", label: "Website" },
+  { key: "products", label: "Products", numeric: true },
+  { key: "sources", label: "Sources", numeric: true },
+  { key: "updated", label: "Last extracted" },
+  { key: "tier", label: "Tier", adminOnly: true },
+];
+
+export default function VendorList({ onSelect, selectedId, access }: Props) {
+  // Vendor create/rename/delete and the CSV import are admin-only on the server
+  // (require_admin); tiers are admin-only too. Rows stay clickable for everyone —
+  // that is how you reach the doc viewer.
+  const canManage = access.canManageVendors;
+  const isAdmin = access.isAdmin;
+
+  const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [tiers, setTiers] = useState<Tier[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [tierFilter, setTierFilter] = useState<TierFilter>("all");
+  const [sort, setSort] = useState<VendorSort>({ key: "name", dir: "asc" });
+  const [selecting, setSelecting] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [showImport, setShowImport] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // listAllVendors pages; a plain listVendors() defaults to limit=50 and would
+  // silently hide the 51st vendor onward.
+  const fetchVendors = useCallback(async () => {
+    try {
+      const list = await listAllVendors();
+      setVendors(list);
+      const ids = new Set(list.map((v) => v.id));
+      setChecked((prev) => new Set([...prev].filter((id) => ids.has(id))));
+    } catch {
+      setError("Couldn't load vendors. Reload the page to try again.");
+    }
+  }, []);
+
+  useEffect(() => {
+    listAllVendors()
+      .then(setVendors)
+      .catch(() => setError("Couldn't load vendors. Reload the page to try again."))
+      .finally(() => setLoaded(true));
   }, []);
 
   useEffect(() => {
     if (!isAdmin) return;
-    listTiers()
-      .then(setTiers)
-      .catch(() => setTiers([]));
+    listTiers().then(setTiers).catch(() => setTiers([]));
   }, [isAdmin]);
 
-  const toggleChecked = (id: string) =>
+  // "/" jumps to the filter, as in most list-heavy tools.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key !== "/" || t.closest("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  const showTiers = isAdmin && tiers.length > 0;
+  const visible = useMemo(
+    () => filterAndSort(vendors, query, showTiers ? tierFilter : "all", sort, tiers),
+    [vendors, query, tierFilter, sort, tiers, showTiers],
+  );
+  const counts = useMemo(() => tierCounts(vendors, query), [vendors, query]);
+  const tierName = (id: string | null) => tiers.find((t) => t.id === id)?.name;
+
+  const sortBy = (key: VendorSortKey) =>
+    setSort((s) => (s.key === key
+      ? { key, dir: s.dir === "asc" ? "desc" : "asc" }
+      // Numbers and dates read best biggest/newest first.
+      : { key, dir: key === "products" || key === "sources" || key === "updated" ? "desc" : "asc" }));
+
+  const applyTier = async (tierId: string | null, ids: string[]) => {
+    setError("");
+    try {
+      await setVendorsTier(tierId, ids);
+      await fetchVendors();
+      setTiers(await listTiers());
+    } catch (e) {
+      setError(apiError(e, "Couldn't change the tier"));
+    }
+  };
+
+  const handleDelete = async (v: Vendor) => {
+    if (!confirm(`Delete ${v.name} with all its products, sources and extracted documentation?`)) return;
+    setError("");
+    try {
+      await deleteVendor(v.id);
+      await fetchVendors();
+    } catch (e) {
+      setError(apiError(e, "Couldn't delete the vendor"));
+    }
+  };
+
+  const toggle = (id: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-
-  const applyTier = async (tierId: string | null) => {
-    setTierMenu(false);
-    setError("");
-    try {
-      await setVendorsTier(tierId, [...checked]);
-      setChecked(new Set());
-      await fetchVendors();
-      setTiers(await listTiers());
-    } catch (e) {
-      setError(apiError(e, "Failed to set tier"));
-    }
-  };
-  const tierName = (id: string | null) => tiers.find((t) => t.id === id)?.name;
-
-  // listAllVendors pages; a plain listVendors() call defaults to limit=50 and
-  // would silently hide the 51st vendor onward — the same partial-list trap the
-  // admin grant editor hit, and indistinguishable here from "not created yet".
-  const fetchVendors = useCallback(async () => {
-    try {
-      loadedVendors(await listAllVendors());
-    } catch {
-      setError("Failed to load vendors");
-    }
-  }, [loadedVendors]);
-
-  // Inline promise chain rather than calling fetchVendors(): the
-  // react-hooks/set-state-in-effect rule rejects invoking a function that
-  // setStates from an effect body. Same shape as ProductList/SourceList.
-  useEffect(() => {
-    listAllVendors()
-      .then(loadedVendors)
-      .catch(() => setError("Failed to load vendors"));
-  }, [loadedVendors]);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setLoading(true);
-    setError("");
-    try {
-      await createVendor({ name: name.trim(), website: website.trim() || undefined });
-      setName("");
-      setWebsite("");
-      await fetchVendors();
-    } catch (e) {
-      setError(apiError(e, "Failed to create vendor"));
-    } finally {
-      setLoading(false);
-    }
+  const allVisibleChecked = visible.length > 0 && visible.every((v) => checked.has(v.id));
+  const someVisibleChecked = visible.some((v) => checked.has(v.id));
+  const stopSelecting = () => {
+    setSelecting(false);
+    setChecked(new Set());
   };
 
-  const handleRename = async (id: string, current: string) => {
-    const next = prompt("Rename vendor", current);
-    if (next === null || !next.trim() || next.trim() === current) return;
-    try {
-      await updateVendor(id, { name: next.trim() });
-      await fetchVendors();
-    } catch (e) {
-      setError(apiError(e, "Failed to rename vendor"));
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    if (!confirm("Delete this vendor and all associated data?")) return;
-    try {
-      await deleteVendor(id);
-      await fetchVendors();
-    } catch (e) {
-      setError(apiError(e, "Failed to delete vendor"));
-    }
-  };
+  const columns = COLUMNS.filter((c) => !c.adminOnly || showTiers);
+  const filtered = query.trim() !== "" || (showTiers && tierFilter !== "all");
 
   return (
     <div className="vendor-list">
-      <div className="dashboard-header">
-        <h2>Vendors</h2>
+      <div className="vendors-head">
+        <h2>
+          Vendors <span className="vendors-count">{vendors.length}</span>
+        </h2>
         {canManage && (
-          <button className="btn-primary-sm" onClick={() => setShowImport(true)}>
-            Import CSV
-          </button>
+          <div className="vendors-head-actions">
+            <button className="btn-secondary-sm" onClick={() => setShowImport(true)}>Import CSV</button>
+            <button className="btn-primary-sm" onClick={() => setDialog({ mode: "add" })}>Add vendor</button>
+          </div>
         )}
       </div>
 
       {error && <div className="error">{error}</div>}
 
-      {canManage && (
-      <form onSubmit={handleCreate} className="add-form">
+      <div className="vendors-toolbar">
         <input
-          type="text"
-          placeholder="Vendor name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          required
+          ref={searchRef}
+          type="search"
+          className="vendors-search"
+          placeholder="Filter by name or website"
+          aria-label="Filter vendors"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
         />
-        <input
-          type="url"
-          placeholder="Website (optional)"
-          value={website}
-          onChange={(e) => setWebsite(e.target.value)}
-        />
-        <button type="submit" className="btn-primary" disabled={loading}>
-          {loading ? "Adding..." : "Add Vendor"}
-        </button>
-      </form>
-      )}
-
-      {isAdmin && vendors.length > 0 && (
-        <label className="sub" style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginBottom: "0.5rem" }}>
-          <input
-            type="checkbox"
-            ref={(el) => {
-              if (el) el.indeterminate = checked.size > 0 && checked.size < vendors.length;
-            }}
-            checked={checked.size > 0 && checked.size === vendors.length}
-            onChange={(e) => setChecked(e.target.checked ? new Set(vendors.map((v) => v.id)) : new Set())}
-          />
-          Select all ({vendors.length})
-        </label>
-      )}
-
-      {isAdmin && checked.size > 0 && (
-        <div ref={tierBarRef} className="heading-actions" style={{ position: "relative", marginBottom: "0.5rem" }}>
-          <span className="sub">{checked.size} selected</span>
-          <button ref={tierToggleRef} className="btn-secondary-sm" aria-expanded={tierMenu} onClick={() => setTierMenu((v) => !v)}>
-            Set tier ▾
-          </button>
-          <button className="btn-secondary-sm" onClick={() => setChecked(new Set())}>
-            Clear
-          </button>
-          {tierMenu && (
-            <ul
-              className="item-list"
-              style={{
-                position: "absolute",
-                top: "100%",
-                zIndex: 10,
-                minWidth: "12rem",
-                padding: "8px 8px 0",
-                background: "var(--ink-0)",
-                border: "1px solid var(--line)",
-                borderRadius: "var(--radius-sm)",
-                boxShadow: "0 8px 24px -8px rgba(0, 0, 0, 0.6)",
-              }}
-            >
-              {tiers.map((t) => (
-                <li key={t.id} style={{ padding: 0 }}>
-                  <button type="button" className="link-btn" style={{ width: "100%", textAlign: "left", padding: "8px 12px" }} onClick={() => applyTier(t.id)}>
-                    {t.name}
-                  </button>
-                </li>
-              ))}
-              <li style={{ padding: 0 }}>
-                <button type="button" className="link-btn" style={{ width: "100%", textAlign: "left", padding: "8px 12px" }} onClick={() => applyTier(null)}>
-                  No tier
+        {showTiers && (
+          <div className="tier-filter" role="group" aria-label="Filter by tier">
+            {[{ id: "all", name: "All" }, ...tiers, { id: "none", name: "No tier" }].map((t) => {
+              const n = t.id === "all"
+                ? [...counts.values()].reduce((a, b) => a + b, 0)
+                : counts.get(t.id) ?? 0;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`tier-chip${tierFilter === t.id ? " is-active" : ""}`}
+                  aria-pressed={tierFilter === t.id}
+                  onClick={() => setTierFilter(t.id)}
+                >
+                  {t.name} <span className="tier-chip-count">{n}</span>
                 </button>
-              </li>
-            </ul>
+              );
+            })}
+          </div>
+        )}
+        {showTiers && !selecting && (
+          <button type="button" className="btn-secondary-sm vendors-select-toggle" onClick={() => setSelecting(true)}>
+            Select
+          </button>
+        )}
+      </div>
+
+      {selecting && (
+        <div className="vendors-bulkbar">
+          <span>
+            {checked.size === 0 ? "Select vendors to change their tier" : `${checked.size} selected`}
+          </span>
+          {checked.size > 0 && (
+            <TierPicker
+              tiers={tiers}
+              label="Set tier"
+              onPick={async (id) => {
+                await applyTier(id, [...checked]);
+                stopSelecting();
+              }}
+            />
           )}
+          <button type="button" className="link-btn" onClick={stopSelecting}>Done</button>
         </div>
       )}
 
-      <ul className="item-list">
-        {vendors.map((v) => (
-          <li
-            key={v.id}
-            className={v.id === selectedId ? "selected" : ""}
-            onClick={() => onSelect(v)}
-          >
-            {isAdmin && (
-              <input
-                type="checkbox"
-                aria-label={`Select ${v.name}`}
-                checked={checked.has(v.id)}
-                onClick={(e) => e.stopPropagation()}
-                onChange={() => toggleChecked(v.id)}
-              />
-            )}
-            <div className="item-info">
-              <strong>{v.name}</strong>
-              {isAdmin && tierName(v.tier_id) && (
-                <span className="status-badge" style={{ backgroundColor: "#5a7fa3", marginLeft: "0.5rem" }}>
-                  {tierName(v.tier_id)}
-                </span>
+      <div className="vendors-table-wrap">
+        <table className={`vendors-table${selecting ? " is-selecting" : ""}`}>
+          <thead>
+            <tr>
+              {selecting && (
+                <th className="col-check">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all shown vendors"
+                    ref={(el) => {
+                      if (el) el.indeterminate = someVisibleChecked && !allVisibleChecked;
+                    }}
+                    checked={allVisibleChecked}
+                    onChange={(e) =>
+                      setChecked((prev) => {
+                        const next = new Set(prev);
+                        for (const v of visible) {
+                          if (e.target.checked) next.add(v.id);
+                          else next.delete(v.id);
+                        }
+                        return next;
+                      })
+                    }
+                  />
+                </th>
               )}
-              {v.website && <span className="sub">{v.website}</span>}
-            </div>
-            {canManage && (
-              <div className="item-actions">
-                <button
-                  className="btn-secondary-sm"
-                  title="Rename"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleRename(v.id, v.name);
-                  }}
+              {columns.map((c) => (
+                <th
+                  key={c.key}
+                  className={c.key === "products" ? "num col-products" : c.numeric ? "num" : c.key === "website" ? "col-site"
+                    : c.key === "updated" ? "col-updated" : c.key === "tier" ? "col-tier" : undefined}
+                  aria-sort={sort.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
                 >
-                  ✎
-                </button>
-                <button
-                  className="btn-danger-sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDelete(v.id);
-                  }}
+                  <button type="button" className="th-sort" onClick={() => sortBy(c.key)}>
+                    {c.label}
+                    <span className="th-arrow" aria-hidden="true">
+                      {sort.key === c.key ? (sort.dir === "asc" ? "▲" : "▼") : ""}
+                    </span>
+                  </button>
+                </th>
+              ))}
+              {canManage && <th className="col-actions"><span className="sr-only">Actions</span></th>}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((v) => (
+              <tr
+                key={v.id}
+                className={v.id === selectedId ? "is-current" : undefined}
+                onClick={() => (selecting ? toggle(v.id) : onSelect(v))}
+              >
+                {selecting && (
+                  <td className="col-check">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${v.name}`}
+                      checked={checked.has(v.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggle(v.id)}
+                    />
+                  </td>
+                )}
+                <td className="col-name">
+                  <button
+                    type="button"
+                    className="vendor-name"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (selecting) toggle(v.id);
+                      else onSelect(v);
+                    }}
+                  >
+                    {v.name}
+                  </button>
+                </td>
+                <td className="col-site">{siteLabel(v.website)}</td>
+                <td className="num col-products">{v.product_count ?? 0}</td>
+                <td className="num">{v.source_count ?? 0}</td>
+                <td
+                  className="col-updated"
+                  title={v.last_extracted_at ? new Date(v.last_extracted_at).toLocaleString() : undefined}
                 >
-                  ×
-                </button>
-              </div>
+                  {age(v.last_extracted_at)}
+                </td>
+                {showTiers && (
+                  <td className="col-tier">
+                    <TierPicker
+                      tiers={tiers}
+                      current={v.tier_id}
+                      label={tierName(v.tier_id) ?? "No tier"}
+                      onPick={(id) => applyTier(id, [v.id])}
+                    />
+                  </td>
+                )}
+                {canManage && (
+                  <td className="col-actions">
+                    <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={`Edit ${v.name}`}
+                        aria-label={`Edit ${v.name}`}
+                        onClick={() => setDialog({ mode: "edit", vendor: v })}
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn is-danger"
+                        title={`Delete ${v.name}`}
+                        aria-label={`Delete ${v.name}`}
+                        onClick={() => handleDelete(v)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {loaded && visible.length === 0 && (
+          <div className="vendors-empty">
+            {vendors.length === 0 ? (
+              canManage ? (
+                <>
+                  No vendors yet.{" "}
+                  <button type="button" className="link-btn" onClick={() => setDialog({ mode: "add" })}>
+                    Add the first one
+                  </button>{" "}
+                  or import a CSV.
+                </>
+              ) : (
+                "No vendors have been shared with you yet."
+              )
+            ) : (
+              <>
+                No vendors match{query.trim() ? ` “${query.trim()}”` : " this tier"}.{" "}
+                {filtered && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => {
+                      setQuery("");
+                      setTierFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </>
             )}
-          </li>
-        ))}
-        {vendors.length === 0 && (
-          <li className="empty">
-            {canManage ? "No vendors yet. Add one above." : "No vendors have been shared with you yet."}
-          </li>
+          </div>
         )}
-      </ul>
+      </div>
+
+      {dialog && (
+        <VendorDialog
+          dialog={dialog}
+          onClose={() => setDialog(null)}
+          onSaved={() => {
+            setDialog(null);
+            fetchVendors();
+          }}
+        />
+      )}
       {showImport && (
         <BulkImport
           onClose={() => setShowImport(false)}
