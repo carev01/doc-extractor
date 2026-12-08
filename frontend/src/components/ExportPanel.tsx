@@ -12,6 +12,7 @@ import {
   downloadExportFile,
 } from "../api/client";
 import { apiError } from "../api/errors";
+import { hasStoredContent, staleContentNotice } from "../storedContent";
 
 interface Props {
   source: DocumentationSource;
@@ -39,13 +40,14 @@ export default function ExportPanel({ source }: Props) {
   const [mode, setMode] = useState<"full" | "chapters" | "topic">("full");
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const stored = hasStoredContent(source);
   useEffect(() => {
-    if (source.status === "completed") {
+    if (stored) {
       getTOC(source.id)
         .then((data) => setToc(data.entries))
         .catch(() => setError("Failed to load table of contents"));
     }
-  }, [source.id, source.status]);
+  }, [source.id, source.status, stored]);
 
   // Downloads must fetch through the authenticated API client (a plain link omits
   // the bearer token → 401). Surface any failure instead of saving a broken file.
@@ -172,13 +174,13 @@ export default function ExportPanel({ source }: Props) {
     ));
   };
 
-  if (source.status !== "completed") {
+  if (!hasStoredContent(source)) {
     return (
       <div className="export-panel">
         <h2>Export</h2>
         <p className="hint">
-          Extraction must be completed before exporting. Current status:{" "}
-          {source.status}.
+          Run an extraction first — there is no stored version to export yet.
+          Current status: {source.status}.
         </p>
       </div>
     );
@@ -187,6 +189,9 @@ export default function ExportPanel({ source }: Props) {
   return (
     <div className="export-panel">
       <h2>Export — {source.name}</h2>
+      {staleContentNotice(source) && (
+        <div className="stale-content-banner">{staleContentNotice(source)}</div>
+      )}
 
       {error && <div className="error">{error}</div>}
 

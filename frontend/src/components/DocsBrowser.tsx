@@ -10,6 +10,7 @@ import { browseSource, getArticle } from "../api/client";
 import { flattenVisible, filterVisible, type FlatRow } from "./docsTree";
 import MarkdownView from "./MarkdownView";
 import VersionOverlay from "./VersionOverlay";
+import { hasStoredContent, staleContentNotice } from "../storedContent";
 
 interface Props {
   source: DocumentationSource;
@@ -62,7 +63,7 @@ export default function DocsBrowser({ source }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (source.status === "completed") load();
+    if (hasStoredContent(source)) load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.id, source.status]);
 
@@ -164,7 +165,9 @@ export default function DocsBrowser({ source }: Props) {
       : data.removed;
   }, [data, query]);
 
-  if (source.status !== "completed") {
+  const notice = staleContentNotice(source);
+
+  if (!hasStoredContent(source)) {
     return (
       <div className="docs-browser">
         <p className="hint">
@@ -210,6 +213,7 @@ export default function DocsBrowser({ source }: Props) {
 
   return (
     <div className="docs-browser">
+      {notice && <div className="stale-content-banner">{notice}</div>}
       {error && <p className="error">{error}</p>}
 
       <div className="docs-layout">
