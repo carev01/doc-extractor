@@ -1402,6 +1402,17 @@ a.btn-primary {
   font-size: 0.85rem;
 }
 
+/* Stored version shown while the latest run failed / is queued / is running. */
+.stale-content-banner {
+  background: var(--amber-ghost);
+  border: 1px solid rgba(234, 165, 61, 0.5);
+  color: var(--amber-hi);
+  padding: 9px 14px;
+  border-radius: var(--radius-sm);
+  margin-bottom: 14px;
+  font-size: 0.85rem;
+}
+
 /* ============================================================
    Rendered markdown — the reading surface
    ============================================================ */

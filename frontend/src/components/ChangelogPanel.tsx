@@ -3,6 +3,7 @@ import type { DocumentationSource, ChangelogEntry, ArticleDetail } from "../type
 import { getSourceChangelog, getArticle } from "../api/client";
 import MarkdownView from "./MarkdownView";
 import VersionOverlay from "./VersionOverlay";
+import { hasStoredContent, staleContentNotice } from "../storedContent";
 
 interface Props {
   source: DocumentationSource;
@@ -110,7 +111,7 @@ export default function ChangelogPanel({ source }: Props) {
     }
   };
 
-  if (source.status !== "completed") {
+  if (!hasStoredContent(source)) {
     return (
       <div className="changelog-panel">
         <p className="hint">
@@ -123,6 +124,9 @@ export default function ChangelogPanel({ source }: Props) {
   return (
     <div className="changelog-panel">
       <h2>Changelog — {source.name}</h2>
+      {staleContentNotice(source) && (
+        <div className="stale-content-banner">{staleContentNotice(source)}</div>
+      )}
       <p className="hint">A timeline of page additions, changes and removals, newest first.</p>
 
       {error && <p className="error">{error}</p>}
