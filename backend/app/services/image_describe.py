@@ -596,9 +596,24 @@ async def enrich_run_images(db: AsyncSession, source_id: uuid.UUID, run_id: uuid
         # (bounded). DB writes stay serialized on the single session below.
         sem = asyncio.Semaphore(max(1, settings.image_vlm_concurrency))
 
+        skipped = object()   # a call not made because the breaker had tripped
+
         async def _describe_bounded(data: bytes, alt: str | None, mime: str):
+            # The breaker is checked as each call starts and fed as each one ends,
+            # so a failing provider stops new calls within the in-flight ones.
+            nonlocal consecutive_failures
             async with sem:
-                return await describe(data, alt, mime=mime)
+                if consecutive_failures >= settings.image_vlm_max_consecutive_failures:
+                    return skipped
+                try:
+                    res = await describe(data, alt, mime=mime)
+                except Exception as exc:  # noqa: BLE001 — reported per image below
+                    res = exc
+                if isinstance(res, Exception) or res is None:
+                    consecutive_failures += 1
+                else:
+                    consecutive_failures = 0
+                return res
 
         # Articles of this source with at least one image needing work.
         need = or_(
@@ -611,6 +626,53 @@ async def enrich_run_images(db: AsyncSession, source_id: uuid.UUID, run_id: uuid
             .where(Article.id.in_(select(ArticleImage.article_id).where(need)))
         )).scalars().all()
 
+        # Images are gathered over a window of articles and described together:
+        # most articles carry 1-3 images, so describing one article at a time left
+        # the concurrency slots mostly idle. Results are applied per article (one
+        # 'updated' outbox row each) and committed per window. A screenshot
+        # repeated within a window is described once (later windows hit the cache).
+        window = max(1, settings.image_vlm_concurrency) * 2
+        touched: dict[uuid.UUID, list] = {}          # art_id -> [article, changed]
+        # (article, img, sha) for every image awaiting a description this window.
+        waiting: list[tuple[Article, ArticleImage, str]] = []
+        calls: dict[str, tuple[bytes, str, str | None]] = {}   # sha -> (data, mime, alt)
+
+        async def _flush() -> None:
+            nonlocal described, budget
+            shas = list(calls)
+            results = await asyncio.gather(
+                *[_describe_bounded(calls[h][0], calls[h][2], calls[h][1]) for h in shas],
+                return_exceptions=True,
+            )
+            outcome: dict[str, ImageDescription | None] = {}
+            for sha, res in zip(shas, results):
+                if res is skipped or isinstance(res, Exception) or res is None:
+                    if isinstance(res, Exception):
+                        logger.warning("describe_image failed: %s", res)
+                    budget += 1  # refund — nothing stored for this image
+                    outcome[sha] = None
+                    continue
+                db.add(ImageDescriptionCache(
+                    bytes_sha256=sha, description=res.text,
+                    kind=res.kind, model=settings.image_vlm_model,
+                ))
+                outcome[sha] = res
+            for article, img, sha in waiting:
+                res = outcome.get(sha)
+                if res is None:
+                    continue
+                img.description, img.kind = res.text, res.kind
+                article.content_markdown = inject_caption(
+                    article.content_markdown, img.local_path, res.text)
+                touched[article.id][1] = True
+                described += 1
+            for article, changed in touched.values():
+                if changed:
+                    await change_log.record_change(
+                        db, article=article, change_type="updated", run_id=run_id)
+            await db.commit()
+            touched.clear(); waiting.clear(); calls.clear()
+
         for art_id in art_ids:
             article = await db.get(Article, art_id)
             if article is None:
@@ -619,9 +681,7 @@ async def enrich_run_images(db: AsyncSession, source_id: uuid.UUID, run_id: uuid
                 select(ArticleImage).where(ArticleImage.article_id == art_id, need)
                 .order_by(ArticleImage.sort_order)
             )).scalars().all()
-            changed = False
-            # (img, data, mime) for meaningful, uncached images needing a VLM call.
-            pending: list[tuple[ArticleImage, bytes, str]] = []
+            entry = touched.setdefault(art_id, [article, False])
             for img in imgs:
                 path = os.path.join(media_root, str(art_id), img.local_filename)
                 if not os.path.isfile(path):
@@ -645,69 +705,46 @@ async def enrich_run_images(db: AsyncSession, source_id: uuid.UUID, run_id: uuid
                     img.description, img.kind = cached.description, cached.kind or "other"
                     article.content_markdown = inject_caption(
                         article.content_markdown, img.local_path, cached.description)
-                    changed = True
+                    entry[1] = True
                     described += 1
-                else:
-                    if _is_svg(data):
-                        data = await asyncio.to_thread(rasterize_svg, data) or b""
-                    # Cheap format gate first (reads only the header): a WMF/vector
-                    # mislabeled .png can never be described — drop it now, regardless
-                    # of budget, so it leaves the backlog for good.
-                    if _detect_format(data) not in _VLM_IMAGE_FORMATS:
-                        img.is_meaningful = False
-                        continue
-                    # Stop before the expensive step once budget/circuit-breaker is
-                    # spent, so a large backlog doesn't re-encode thousands of images
-                    # per run only to discard all but the budgeted few.
-                    if budget <= 0 or consecutive_failures >= settings.image_vlm_max_consecutive_failures:
-                        continue
-                    # Normalize the bytes into something the VLM accepts (first frame
-                    # of an animated GIF, downscaled/re-encoded under the payload cap).
-                    # None → a huge GIF that can't be shrunk under the cap; it would
-                    # 413 on every run, so mark it not-meaningful to leave the backlog.
-                    prepared = await asyncio.to_thread(prepare_for_vlm, data)
-                    if prepared is None:
-                        img.is_meaningful = False
-                        continue
-                    budget -= 1  # reserve; refunded below if the call fails
-                    pending.append((img, *prepared))
+                    continue
+                if img.bytes_sha256 in calls:
+                    # Same bytes already queued this window: share that call.
+                    waiting.append((article, img, img.bytes_sha256))
+                    continue
+                if _is_svg(data):
+                    data = await asyncio.to_thread(rasterize_svg, data) or b""
+                # Cheap format gate first (reads only the header): a WMF/vector
+                # mislabeled .png can never be described — drop it now, regardless
+                # of budget, so it leaves the backlog for good.
+                if _detect_format(data) not in _VLM_IMAGE_FORMATS:
+                    img.is_meaningful = False
+                    continue
+                # Stop before the expensive step once budget/circuit-breaker is
+                # spent, so a large backlog doesn't re-encode thousands of images
+                # per run only to discard all but the budgeted few.
+                if budget <= 0 or consecutive_failures >= settings.image_vlm_max_consecutive_failures:
+                    continue
+                # Normalize the bytes into something the VLM accepts (first frame
+                # of an animated GIF, downscaled/re-encoded under the payload cap).
+                # None → a huge GIF that can't be shrunk under the cap; it would
+                # 413 on every run, so mark it not-meaningful to leave the backlog.
+                prepared = await asyncio.to_thread(prepare_for_vlm, data)
+                if prepared is None:
+                    img.is_meaningful = False
+                    continue
+                budget -= 1  # reserve; refunded in _flush if the call fails
+                calls[img.bytes_sha256] = (*prepared, img.alt_text)
+                waiting.append((article, img, img.bytes_sha256))
 
-            # Describe the queued images concurrently, then apply results serially.
-            if pending:
-                results = await asyncio.gather(
-                    *[_describe_bounded(d, im.alt_text, m) for (im, d, m) in pending],
-                    return_exceptions=True,
-                )
-                seen_sha: set[str] = set()
-                for (img, _d, _m), res in zip(pending, results):
-                    if isinstance(res, Exception) or res is None:
-                        if isinstance(res, Exception):
-                            logger.warning("describe_image failed: %s", res)
-                        consecutive_failures += 1
-                        budget += 1  # refund — nothing stored for this image
-                        continue
-                    consecutive_failures = 0
-                    # One cache row per distinct image hash (an article may repeat
-                    # an image) to avoid a duplicate-PK insert in this commit.
-                    if img.bytes_sha256 not in seen_sha:
-                        db.add(ImageDescriptionCache(
-                            bytes_sha256=img.bytes_sha256, description=res.text,
-                            kind=res.kind, model=settings.image_vlm_model,
-                        ))
-                        seen_sha.add(img.bytes_sha256)
-                    img.description, img.kind = res.text, res.kind
-                    article.content_markdown = inject_caption(
-                        article.content_markdown, img.local_path, res.text)
-                    changed = True
-                    described += 1
-
-            if changed:
-                await change_log.record_change(db, article=article, change_type="updated", run_id=run_id)
-            await db.commit()
-            if consecutive_failures >= settings.image_vlm_max_consecutive_failures:
-                logger.warning("enrich: stopping after %d consecutive VLM failures; the rest stay "
-                               "pending for the next run", consecutive_failures)
-                break
+            if len(calls) >= window:
+                await _flush()
+                if consecutive_failures >= settings.image_vlm_max_consecutive_failures:
+                    logger.warning("enrich: stopping after %d consecutive VLM failures; the rest stay "
+                                   "pending for the next run", consecutive_failures)
+                    break
+        else:
+            await _flush()
         return described
     except Exception as exc:  # noqa: BLE001 — enrichment is best-effort
         logger.warning("enrich_run_images failed for source %s: %s", source_id, exc)

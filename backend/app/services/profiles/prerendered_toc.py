@@ -24,8 +24,10 @@ A source points at any guide page (e.g. ``.../userguide/overview.html``); the
 whole product guide is extracted (relative hrefs resolve against that page).
 """
 
+from app.services.html_scan import first_tag_offset
 from app.services.profiles import registry
 from app.services.profiles.base import TocEntry
+from app.services.profiles.content_scope import scope_content_html
 from app.services.profiles.strategies import parse_sidebar_tree
 
 # The sidebar nav list. Its class says "search-links" because the TOC search box
@@ -60,6 +62,24 @@ class PrerenderedTocProfile:
             "onlyMainContent": False,
             "waitFor": 1500,
         }
+
+    def extract_content_html(self, raw: str, url: str) -> str | None:
+        """Scope from the article onwards, skipping the pre-rendered nav.
+
+        Every page carries the whole guide's nav (Veeam User Guide: 1.4 MB, 10k
+        links) *before* the article, and parsing it cost ~1 s a page — most of
+        the 7 h the Veeam guides took per firing. The body is parsed from the
+        first real ``<article …js-page-article…>`` on: html.parser builds that
+        subtree identically from there (the ancestors' end tags that follow are
+        ignored as unmatched), so the output is byte-identical to the full parse
+        — anything else would flag every page "updated" on the next run.
+        """
+        cfg = self.content_config()
+        start = first_tag_offset(raw, "article", "js-page-article")
+        return scope_content_html(
+            raw if start is None else raw[start:], url,
+            cfg["includeTags"], cfg["excludeTags"],
+        )
 
 
 PROFILE = PrerenderedTocProfile()

@@ -33,9 +33,12 @@ Two signals are deliberately NOT used:
 """
 
 import json
+import re
 from datetime import datetime
 
 from bs4 import BeautifulSoup
+
+from app.services.html_scan import scan
 
 # Provenance tiers, most trusted first.
 SOURCE_VENDOR_META = "vendor_meta"
@@ -55,6 +58,23 @@ _META_KEYS = (
     "ms.date",
     "datemodified",
 )
+
+
+# Only <meta> tags and JSON-LD blocks are read from the whole document, so they
+# are picked out with one scan (html_scan) instead of building a tree of all of
+# it: a Veeam Help Center page is 1.4 MB and the full parse cost ~1 s a page.
+_LD_JSON_OPEN = re.compile(r"""<script\b[^>]*application/ld\+json""", re.IGNORECASE)
+
+
+def _date_tags(document: str) -> str:
+    """The document's <meta> tags and JSON-LD scripts, as a small document."""
+    kept = []
+    for m in scan(document, ("meta",)):
+        if m.group("tag") is not None:
+            kept.append(m.group("tag"))
+        elif m.group("raw_name").lower() == "script" and _LD_JSON_OPEN.match(m.group("raw")):
+            kept.append(m.group("raw"))
+    return "".join(kept)
 
 
 def _parse(value: str | None) -> datetime | None:
@@ -151,7 +171,7 @@ def extract_last_updated(
     """
     document = page_html or scoped_html
     if document:
-        soup = BeautifulSoup(document, "html.parser")
+        soup = BeautifulSoup(_date_tags(document), "html.parser")
         found = _from_meta(soup)
         if found is not None:
             return found, SOURCE_VENDOR_META

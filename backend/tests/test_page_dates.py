@@ -181,3 +181,53 @@ def test_http_last_modified_is_not_consulted():
     import inspect
     params = set(inspect.signature(extract_last_updated).parameters)
     assert params == {"scoped_html", "page_html"}
+
+
+# ── Reading only the tags that matter (a Veeam page is 1.4 MB of nav) ────────
+# extract_last_updated used to build a full tree of the whole document twice a
+# page; it now picks out <meta> / JSON-LD tags first. These pin that the
+# shortcut sees exactly what the HTML parser would.
+
+_LD = '<script type="application/ld+json">{"dateModified": "2026-03-04"}</script>'
+
+
+def test_a_meta_inside_a_comment_is_ignored():
+    html = _doc(head='<!-- <meta name="ms.date" content="01/02/2020"> -->')
+    assert extract_last_updated(None, html) == (None, None)
+
+
+def test_meta_markup_inside_a_script_is_ignored():
+    html = _doc(head='<script>var t = \'<meta name="ms.date" content="01/02/2020">\';</script>')
+    assert extract_last_updated(None, html) == (None, None)
+
+
+def test_json_ld_inside_a_comment_is_ignored():
+    assert extract_last_updated(None, _doc(body=f"<!-- {_LD} -->")) == (None, None)
+
+
+def test_a_comment_marker_inside_a_script_does_not_hide_later_tags():
+    html = _doc(head='<script>var s = "<!--";</script><meta name="ms.date" content="2024-05-06">')
+    assert extract_last_updated(None, html) == (datetime(2024, 5, 6), SOURCE_VENDOR_META)
+
+
+def test_a_body_meta_and_json_ld_anywhere_are_read():
+    body = '<div><meta itemprop="datemodified" content="2025-01-02"></div>'
+    assert extract_last_updated(None, _doc(body=body))[0] == datetime(2025, 1, 2)
+    # Key matching is case-sensitive, as the parser's attribute match is.
+    camel = '<div><meta itemprop="dateModified" content="2025-01-02"></div>'
+    assert extract_last_updated(None, _doc(body=camel)) == (None, None)
+    assert extract_last_updated(None, _doc(body="<p>x</p>" + _LD))[0] == datetime(2026, 3, 4)
+
+
+def test_uppercase_tags_are_read():
+    html = '<HTML><HEAD><META NAME="ms.date" CONTENT="2023-07-08"></HEAD></HTML>'
+    assert extract_last_updated(None, html)[0] == datetime(2023, 7, 8)
+
+
+def test_a_huge_navigation_page_is_read_quickly():
+    import time
+    nav = "".join(f'<li><a href="p{i}.html">Page {i}</a></li>' for i in range(12000))
+    html = _doc(head=_LD, body=f"<nav><ul>{nav}</ul></nav><article>Body</article>")
+    start = time.perf_counter()
+    assert extract_last_updated("<article>Body</article>", html)[0] == datetime(2026, 3, 4)
+    assert time.perf_counter() - start < 0.25   # a full parse takes ~1 s
