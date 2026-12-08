@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     # gentle setting is concurrency 1, delay 1.0 s, images 2 (roughly 2-3x
     # slower: a ~1h Rubrik SaaS run becomes ~2.5-3h, spanning several ~1h
     # SAML tokens, so expect more pauses for a fresh cookie).
+    # Extraction lanes in the worker. 2 = a side lane beside the main one, for
+    # runs of browser-free sources (no Firecrawl/Browserless, no login realm, no
+    # PDF) of a vendor with nothing else running; 1 = one extraction at a time.
+    worker_extraction_lanes: int = Field(default=2, ge=1, le=2)
     # Daily backlog drain (scheduler): once a day, at/after this UTC hour, queue
     # a "Describe missing images" (enrich) run and/or a PDF "Retry escalation"
     # run for every source with that backlog. See app/services/backlog_drain.py.

@@ -25,6 +25,8 @@ class JsonTocProfile:
     # #main-col-body is server-rendered static HTML (see content_config) — fetch
     # the body directly; the JSON TOC is likewise fetched, never rendered.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     def detect(self, root_html: str, root_url: str) -> bool:
         # The doc shell carries id="awsdocs-…" wrappers and references the

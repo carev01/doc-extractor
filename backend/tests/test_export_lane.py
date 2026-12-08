@@ -123,6 +123,9 @@ async def test_extraction_waits_while_its_source_is_exporting(sessions):
 
         job = (await db.execute(select(ExportJob))).scalar_one()
         job.status = ExportStatus.COMPLETED
+        # Both sources share a vendor, and no lane starts a second run of a
+        # vendor with one RUNNING: finish the other run first.
+        claimed.status = RunStatus.COMPLETED
         await db.commit()
         assert (await claim_next_run(db, "w")).id == first.id
 

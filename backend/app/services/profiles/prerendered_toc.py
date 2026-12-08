@@ -37,6 +37,8 @@ class PrerenderedTocProfile:
     name = "prerendered_toc"
     # Whole tree + bodies are static HTML; fetch directly, no render.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     def detect(self, root_html: str, root_url: str) -> bool:
         # The sidebar nav hook plus the article hook together are distinctive to

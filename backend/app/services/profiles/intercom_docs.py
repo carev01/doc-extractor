@@ -71,6 +71,8 @@ class IntercomDocsProfile:
     name = "intercom_docs"
     # Bodies are server-rendered; fetch directly, no render.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
     raw_http_concurrency = 4
 
     def detect(self, root_html: str, root_url: str) -> bool:

@@ -90,6 +90,8 @@ def parse_mindtouch_tree(data) -> list[TocEntry]:
 class MindTouchProfile:
     name = "mindtouch"
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
     # One guest session for the whole run: the bridge refuses to mint one for a
     # page whose URL carries an escaped character (%3F, %2C, %E2%80%93, …) — 18 of
     # x360Recover's 556 — but serves that page to a session minted elsewhere.

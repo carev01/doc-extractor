@@ -40,6 +40,8 @@ class HelpjuiceProfile:
     # article.article (see content_config); fetch them directly rather than
     # rendering. The generic scoper in _scrape_via_raw_http uses this config.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     # Safety bound: stop walking after this many section nodes so a malformed or
     # cyclic tree can never spin forever (the visited-set already guards cycles).

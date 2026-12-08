@@ -81,6 +81,8 @@ class SphinxProfile:
     # Topic bodies are static server-rendered HTML scoped by [role=main]; fetch
     # directly (the generic raw_http scoper uses this profile's content_config).
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     def detect(self, root_html: str, root_url: str) -> bool:
         # The sphinx_rtd_theme markers (wy-nav layout). Sphinx core markers alone

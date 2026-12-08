@@ -43,6 +43,8 @@ class ZendeskProfile:
     # Article bodies come from the JSON API (extract_content_html unwraps the
     # "body" field), fetched per-entry via content_url — see module docstring.
     content_engine = "raw_http"
+    # TOC and content are plain HTTP: eligible for the worker's side lane.
+    browser_free = True
 
     PER_PAGE = 100
     MAX_PAGES = 200  # safety bound (× PER_PAGE = 20k items)
