@@ -106,6 +106,18 @@ class Settings(BaseSettings):
     # runs of browser-free sources (no Firecrawl/Browserless, no login realm, no
     # PDF) of a vendor with nothing else running; 1 = one extraction at a time.
     worker_extraction_lanes: int = Field(default=2, ge=1, le=2)
+    # Separate enrichment worker (Helm: the -enricher deployment). When enabled,
+    # the extraction worker leaves enrich/escalate runs to it and stops
+    # describing images inline at the end of an extraction (a completed one
+    # queues a "followup" enrich run instead). Off by default: without an
+    # enricher running, those runs would never be claimed.
+    enrichment_worker_enabled: bool = False
+    # The enricher deployment the scheduler scales 0 <-> 1 ("" = don't scale),
+    # and how long it stays up with nothing to do.
+    enrichment_deployment: str = ""
+    enrichment_scale_down_idle_minutes: int = 10
+    kube_api_url: str = "https://kubernetes.default.svc"
+    kube_sa_dir: str = "/var/run/secrets/kubernetes.io/serviceaccount"
     # Daily backlog drain (scheduler): once a day, at/after this UTC hour, queue
     # a "Describe missing images" (enrich) run and/or a PDF "Retry escalation"
     # run for every source with that backlog. See app/services/backlog_drain.py.

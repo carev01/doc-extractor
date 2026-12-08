@@ -70,6 +70,14 @@ rawHttp:
 # one vendor at once; 1 = one extraction at a time.
 workerExtractionLanes: 2
 
+# -- Separate scale-to-zero worker for image enrichment and PDF escalation. The
+# scheduler scales it to 1 while enrich/escalate runs are queued or running and
+# back to 0 after idleMinutes with none. enabled: false = the main worker does
+# that work itself, inline, as before.
+enricher:
+  enabled: true
+  idleMinutes: 10
+
 backlogDrain:
   enabled: true
   hourUtc: 1                      # before the Tier jobs' 02:00 UTC slot
@@ -190,6 +198,9 @@ resources:
   # 6Gi: large PDFs (88MB+ docling) need headroom, and the side extraction lane
   # (workerExtractionLanes: 2) can run a second extraction beside the main one.
   worker:    { requests: { cpu: 100m, memory: 512Mi }, limits: { cpu: "2", memory: 6Gi } }
+  # Image work only (VLM calls, image decoding, PDF page re-conversion); image
+  # decoding is what ran the old single worker out of memory.
+  enricher:  { requests: { cpu: 100m, memory: 512Mi }, limits: { cpu: "2", memory: 4Gi } }
   scheduler: { requests: { cpu: 50m,  memory: 128Mi }, limits: { cpu: 250m, memory: 256Mi } }
   frontend:  { requests: { cpu: 25m,  memory: 32Mi },  limits: { cpu: 100m, memory: 128Mi } }
   postgres:  { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }

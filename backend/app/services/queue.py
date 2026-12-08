@@ -68,8 +68,13 @@ async def enqueue_run(
     return run
 
 
+# Run kinds that only touch stored content and the VLM / docling — never the
+# vendor's site. The enrichment worker runs them (see claim_next_run).
+IMAGE_RUN_KINDS = ("enrich", "escalate")
+
+
 async def claim_next_run(
-    db: AsyncSession, worker_id: str, *, side_lane: bool = False
+    db: AsyncSession, worker_id: str, *, side_lane: bool = False, enrichment: bool = False
 ) -> ExtractionRun | None:
     """Atomically claim the oldest *ready* pending run, or None if none is ready.
 
@@ -89,6 +94,12 @@ async def claim_next_run(
     ``registry.browser_free_platforms``), without a login realm (logins go through
     Browserless) and not a PDF (docling's memory). The worker serializes claims
     across its lanes, which is what makes the vendor check race-free.
+
+    ``enrichment`` is the enrichment worker's claim: enrich/escalate runs only,
+    with no vendor rule (they never contact the vendor, so they neither count as
+    a busy vendor nor wait for one). While ``enrichment_worker_enabled``, the
+    extraction lanes leave those kinds to it. Two runs of one source still never
+    overlap — the one-active-run-per-source index covers every kind.
     """
     now = datetime.now(timezone.utc)
     src = aliased(DocumentationSource)
@@ -100,15 +111,21 @@ async def claim_next_run(
         select(busy_run.id)
         .join(busy_src, busy_src.id == busy_run.source_id)
         .join(busy_prod, busy_prod.id == busy_src.product_id)
-        .where(busy_run.status == RunStatus.RUNNING, busy_prod.vendor_id == prod.vendor_id)
+        .where(busy_run.status == RunStatus.RUNNING, busy_prod.vendor_id == prod.vendor_id,
+               busy_run.kind.notin_(IMAGE_RUN_KINDS))
         .exists()
     )
     query = (
         select(ExtractionRun)
         .join(src, src.id == ExtractionRun.source_id)
         .join(prod, prod.id == src.product_id)
-        .where(~vendor_busy)
     )
+    if enrichment:
+        query = query.where(ExtractionRun.kind.in_(IMAGE_RUN_KINDS))
+    else:
+        query = query.where(~vendor_busy)
+        if settings.enrichment_worker_enabled:
+            query = query.where(ExtractionRun.kind.notin_(IMAGE_RUN_KINDS))
     if side_lane:
         from app.services.profiles.registry import browser_free_platforms
         query = query.where(

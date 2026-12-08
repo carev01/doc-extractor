@@ -1,0 +1,62 @@
+{{- if (.Values.enricher | default dict).enabled }}
+# Scale-to-zero worker for image enrichment and PDF escalation
+# (python -m app.worker --role enrichment). The scheduler scales it 0 <-> 1 from
+# the image-run queue (app/services/enricher_scaler.py), so `replicas` is
+# deliberately NOT set here: an upgrade must never reset the count it decided
+# (and scale away a pod that is mid-run).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-enricher
+  labels:
+    {{- include "docextractor.labels" . | nindent 4 }}
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "docextractor.selectorLabels" (dict "ctx" . "component" "enricher") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "docextractor.selectorLabels" (dict "ctx" . "component" "enricher") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Same node as the backend/worker: the media and PDF volumes are
+      # ReadWriteOnce (one node, many pods).
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "docextractor.selectorLabels" (dict "ctx" . "component" "backend") | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: enricher
+          image: "{{ .Values.image.backend.repository }}:{{ .Values.image.backend.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "app.worker", "--role", "enrichment"]
+          envFrom:
+            - configMapRef: { name: {{ .Release.Name }}-config }
+            - secretRef: { name: {{ .Release.Name }}-secret }
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import pathlib,sys; sys.exit(0 if b'app.worker' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.resources.enricher | nindent 12 }}
+          volumeMounts:
+            - { name: media, mountPath: /app/media }
+            - { name: pdf, mountPath: /app/pdf_uploads }
+      volumes:
+        - name: media
+          persistentVolumeClaim: { claimName: {{ .Release.Name }}-media }
+        - name: pdf
+          persistentVolumeClaim: { claimName: {{ .Release.Name }}-pdf }
+{{- end }}

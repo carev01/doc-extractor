@@ -29,6 +29,7 @@ from app.models.source import DocumentationSource, SourceStatus
 from app.services.firecrawl import firecrawl_service
 from app.services.maintenance import run_maintenance_sweeps
 from app.services.pdf_import import PdfAcquireError
+from app.services.backlog_drain import enqueue_followup_enrich
 from app.services.queue import claim_next_run, claim_next_export, retry_delay_seconds
 from app.services.export_runner import run_export_job_sync
 
@@ -183,15 +184,16 @@ async def run_one(claim_session_factory=None, work_session_factory=None) -> bool
 
 
 async def run_one_extraction(claim_session_factory=None, work_session_factory=None,
-                             *, side_lane: bool = False) -> bool:
-    """Claim and execute one extraction run (on the side lane, only a run that may
-    go beside the main one). Returns True if a run was handled."""
+                             *, side_lane: bool = False, enrichment: bool = False) -> bool:
+    """Claim and execute one run: on the side lane only a run that may go beside
+    the main one, on the enrichment worker only enrich/escalate runs. Returns
+    True if a run was handled."""
     claim_session_factory = claim_session_factory or async_session
     work_session_factory = work_session_factory or async_session
 
     # Claim an extraction run — open, claim, close.
     async with _claim_lock(), claim_session_factory() as db:
-        run = await claim_next_run(db, WORKER_ID, side_lane=side_lane)
+        run = await claim_next_run(db, WORKER_ID, side_lane=side_lane, enrichment=enrichment)
         run_id = run.id if run else None
         source_id = run.source_id if run else None
         run_kind = run.kind if run else None
@@ -218,6 +220,8 @@ async def run_one_extraction(claim_session_factory=None, work_session_factory=No
                 else:
                     await firecrawl_service.extract_source(db, source_id, run_id=run_id)
                 await db.commit()
+            if run_kind == "extract":
+                await _followup_enrich(run_id, source_id, work_session_factory)
         except Exception as exc:
             logger.exception("Run %s failed", run_id)
             # extract_source's own failure handler only flush()es before
@@ -283,6 +287,20 @@ async def run_one_extraction(claim_session_factory=None, work_session_factory=No
     return False
 
 
+async def _followup_enrich(run_id: uuid.UUID, source_id: uuid.UUID, session_factory) -> None:
+    """Queue the image descriptions a completed extraction no longer does inline
+    (enrichment worker). Best-effort: the daily backlog drain is the safety net."""
+    try:
+        async with session_factory() as db:
+            status = (await db.execute(
+                select(ExtractionRun.status).where(ExtractionRun.id == run_id)
+            )).scalar_one_or_none()
+            if status == RunStatus.COMPLETED and await enqueue_followup_enrich(db, source_id):
+                logger.info("Queued follow-up image enrichment for source %s", source_id)
+    except Exception:
+        logger.exception("Could not queue follow-up enrichment for source %s", source_id)
+
+
 async def run_one_export(claim_session_factory=None, work_session_factory=None) -> bool:
     """Claim and execute one export job. Returns True if a job was handled."""
     claim_session_factory = claim_session_factory or async_session
@@ -333,8 +351,12 @@ async def _lane(name: str, step, *, maintenance: bool = False) -> None:
             await asyncio.sleep(POLL_INTERVAL)
 
 
-def _lanes() -> list[tuple]:
-    """(name, step, maintenance) for each lane this worker runs."""
+def _lanes(role: str = "extraction") -> list[tuple]:
+    """(name, step, maintenance) for each lane this worker runs. The enrichment
+    role (the scale-to-zero enricher deployment) runs one lane of enrich/escalate
+    runs and nothing else — maintenance sweeps and exports stay on the worker."""
+    if role == "enrichment":
+        return [("enrichment", lambda: run_one_extraction(enrichment=True), False)]
     lanes: list[tuple] = [("extraction", run_one_extraction, True)]
     if settings.worker_extraction_lanes >= 2:
         lanes.append(("extraction-side", lambda: run_one_extraction(side_lane=True), False))
@@ -342,15 +364,20 @@ def _lanes() -> list[tuple]:
     return lanes
 
 
-async def main_loop() -> None:
-    logger.info("Worker %s started (%d extraction lane(s))", WORKER_ID,
-                settings.worker_extraction_lanes)
+async def main_loop(role: str = "extraction") -> None:
+    lanes = _lanes(role)
+    logger.info("Worker %s started (role=%s, lanes: %s)", WORKER_ID, role,
+                ", ".join(name for name, *_ in lanes))
     # Each lane is its own task, so a lane's context vars stay out of the
     # others. Maintenance rides the main extraction lane, as before.
     await asyncio.gather(*(
-        _lane(name, step, maintenance=maintenance) for name, step, maintenance in _lanes()
+        _lane(name, step, maintenance=maintenance) for name, step, maintenance in lanes
     ))
 
 
 if __name__ == "__main__":
-    asyncio.run(main_loop())
+    import argparse
+
+    parser = argparse.ArgumentParser(description="DocExtractor worker")
+    parser.add_argument("--role", choices=("extraction", "enrichment"), default="extraction")
+    asyncio.run(main_loop(parser.parse_args().role))

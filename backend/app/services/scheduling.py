@@ -16,6 +16,7 @@ from app.models.job import Job
 from app.models.job_run import JobRun, JobRunStatus
 from app.models.source import DocumentationSource
 from app.services.backlog_drain import maybe_drain_backlogs
+from app.services.enricher_scaler import scale_enricher
 from app.services.bulk_extract import realm_blocks_extraction
 from app.services.cron import compute_next_run
 from app.services.job_coverage import resolve_sources
@@ -223,6 +224,8 @@ async def tick(db: AsyncSession, now: datetime | None = None) -> dict:
             enqueued += 1
 
     # After the job fan-out, so a firing's own runs queue ahead of the drain.
+    # Wake (or retire) the enrichment worker for whatever image work is queued —
+    # after the drain, so a run it just queued scales the enricher up this tick.
     try:
         backlog = await maybe_drain_backlogs(db, now)
     except Exception:
@@ -230,6 +233,7 @@ async def tick(db: AsyncSession, now: datetime | None = None) -> dict:
         logger.exception("Daily backlog drain failed")
         await db.rollback()
         backlog = None
+    await scale_enricher(db, now)
 
     return {
         "reaped": reaped, "enqueued": enqueued, "due": len(due),

@@ -2617,8 +2617,11 @@ class FirecrawlService:
         await change_log.record_run_start(db, source_id=source_id, run_id=run_id)
         await db.commit()
 
-        # Drain ALL missing images (max_new huge = unlimited).
-        described = await image_describe.enrich_run_images(db, source_id, run_id, max_new=10**9)
+        # Drain ALL missing images (max_new huge = unlimited) — except a run that
+        # stands in for an extraction's inline phase ("followup"), which keeps that
+        # phase's per-run budget (image_vlm_max_per_run, the cost control).
+        max_new = None if run.trigger == "followup" else 10**9
+        described = await image_describe.enrich_run_images(db, source_id, run_id, max_new=max_new)
 
         now = datetime.now(timezone.utc)
         run = (await db.execute(
@@ -3420,9 +3423,12 @@ class FirecrawlService:
             # Image enrichment phase (opt-in, best-effort): describe meaningful
             # images, inject captions, emit updated content_changes rows. Runs after
             # reconcile so removed pages are skipped; never fails the run.
-            run.current_phase = "image_enrich"
-            await db.commit()
-            await image_describe.enrich_run_images(db, source_id, run_pk)
+            # With the enrichment worker this moves to a follow-up enrich run the
+            # worker queues once the extraction completes.
+            if not settings.enrichment_worker_enabled:
+                run.current_phase = "image_enrich"
+                await db.commit()
+                await image_describe.enrich_run_images(db, source_id, run_pk)
 
             # Whole run succeeded — drop the resume checkpoint (TOC + content).
             await checkpoint.clear()

@@ -421,10 +421,13 @@ async def _persist_segments(
     # inject captions. The web path runs this at the end of extract_source, but a
     # PDF source returns via run_pdf_extraction before reaching it — so without
     # this, PDF images were never auto-enriched (only via the manual action).
-    run.current_phase = "image_enrich"
-    await db.commit()
-    from app.services import image_describe
-    await image_describe.enrich_run_images(db, source.id, run_pk)
+    # With the enrichment worker, a follow-up enrich run does this instead (the
+    # worker queues it once the extraction completes).
+    if not settings.enrichment_worker_enabled:
+        run.current_phase = "image_enrich"
+        await db.commit()
+        from app.services import image_describe
+        await image_describe.enrich_run_images(db, source.id, run_pk)
 
     run = (await db.execute(
         select(ExtractionRun).where(ExtractionRun.id == run_pk)

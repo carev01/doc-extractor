@@ -157,3 +157,24 @@ async def drain_backlogs(db: AsyncSession, now: datetime | None = None) -> dict:
             continue
         result["enrich"] += 1
     return result
+
+
+async def enqueue_followup_enrich(db: AsyncSession, source_id: uuid.UUID) -> bool:
+    """After a completed extraction, queue the image descriptions it no longer
+    does inline (enrichment worker only). Returns True if a run was queued."""
+    if not (settings.enrichment_worker_enabled and settings.image_vlm_enabled):
+        return False
+    pending = (await db.execute(
+        select(func.count())
+        .select_from(ArticleImage)
+        .join(Article, Article.id == ArticleImage.article_id)
+        .where(Article.source_id == source_id,
+               ArticleImage.description.is_(None), ArticleImage.is_meaningful.isnot(False))
+    )).scalar()
+    if not pending:
+        return False
+    try:
+        await enqueue_run(db, source_id, trigger="followup", kind="enrich")
+    except ActiveRunExists:
+        return False  # something else is already queued for it; the daily drain catches up
+    return True
