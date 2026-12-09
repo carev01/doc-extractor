@@ -165,7 +165,7 @@ async def list_sources(
     total = total_result.scalar()
 
     result = await db.execute(
-        base_query.order_by(DocumentationSource.name).offset(skip).limit(limit)
+        base_query.order_by(DocumentationSource.name, DocumentationSource.id).offset(skip).limit(limit)
     )
     sources = result.scalars().all()
 
@@ -652,7 +652,10 @@ async def get_source_changelog(
         select(events, ExtractionRun.version.label("run_version"))
         .select_from(events)
         .outerjoin(ExtractionRun, ExtractionRun.id == events.c.extraction_run_id)
-        .order_by(events.c.timestamp.desc())
+        # One run stamps many events with the same instant; the rest of the key
+        # is unique per event, so offset pages never repeat or drop a tied row.
+        .order_by(events.c.timestamp.desc(), events.c.change_type,
+                  events.c.article_id, events.c.version_id)
         .offset(skip)
         .limit(limit)
     )

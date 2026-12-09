@@ -651,7 +651,7 @@ async def list_article_versions(
         )
         .outerjoin(ExtractionRun, ExtractionRun.id == ArticleVersion.extraction_run_id)
         .where(ArticleVersion.article_id == article_id)
-        .order_by(ArticleVersion.extracted_at.desc())
+        .order_by(ArticleVersion.extracted_at.desc(), ArticleVersion.id)
         .offset(skip)
         .limit(limit)
     )

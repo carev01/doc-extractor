@@ -83,7 +83,7 @@ async def list_vendors(
     rows = (await db.execute(
         base.add_columns(product_count, *source_stats.c)
         .join(source_stats, true())
-        .order_by(Vendor.name).offset(skip).limit(limit)
+        .order_by(Vendor.name, Vendor.id).offset(skip).limit(limit)
     )).all()
     return VendorListResponse(
         vendors=[

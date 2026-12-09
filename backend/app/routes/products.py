@@ -91,7 +91,7 @@ async def list_products(
             count_query = count_query.where(Product.vendor_id.in_(visible))
 
     total = (await db.execute(count_query)).scalar()
-    result = await db.execute(base_query.order_by(Product.name).offset(skip).limit(limit))
+    result = await db.execute(base_query.order_by(Product.name, Product.id).offset(skip).limit(limit))
     return ProductListResponse(products=result.scalars().all(), total=total)
 
 
