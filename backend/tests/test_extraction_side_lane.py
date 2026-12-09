@@ -35,7 +35,7 @@ TEST_DATABASE_URL = settings.database_url.rsplit("/", 1)[0] + "/docextractor_tes
 pytestmark = pytest.mark.asyncio
 
 BROWSER_FREE = {
-    "aem_guides", "docfx", "document360", "fern", "grouped_nav", "helpjuice",
+    "aem_guides", "docfx", "document360", "fern", "gitbook_llms", "grouped_nav", "helpjuice",
     "intercom_docs", "json_toc", "mindtouch", "oxygen_webhelp", "prerendered_toc",
     "sphinx", "zendesk", "zoomin",
 }
