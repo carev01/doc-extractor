@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import aliased
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -126,14 +126,25 @@ async def claim_next_run(
         query = query.where(~vendor_busy)
         if settings.enrichment_worker_enabled:
             query = query.where(ExtractionRun.kind.notin_(IMAGE_RUN_KINDS))
+    from app.services.profiles.registry import browser_free_platforms
+    side_eligible = and_(
+        ExtractionRun.kind.in_(("extract", "enrich")),
+        src.platform.in_(browser_free_platforms()),
+        src.auth_realm_id.is_(None),
+        src.source_type != "pdf",
+    )
+    fifo = func.coalesce(ExtractionRun.next_attempt_at, ExtractionRun.created_at)
     if side_lane:
-        from app.services.profiles.registry import browser_free_platforms
-        query = query.where(
-            ExtractionRun.kind.in_(("extract", "enrich")),
-            src.platform.in_(browser_free_platforms()),
-            src.auth_realm_id.is_(None),
-            src.source_type != "pdf",
-        )
+        query = query.where(side_eligible)
+        order = (fifo,)
+    elif not enrichment and settings.worker_extraction_lanes >= 2:
+        # The main lane takes the oldest run only it can handle first and falls
+        # back to side-lane work only when there is none: otherwise an older
+        # browser-free run (an Arctera bump) holds the main lane while the side
+        # lane, barred from that vendor, idles and a browser source waits.
+        order = (case((side_eligible, 1), else_=0), fifo)
+    else:
+        order = (fifo,)
     result = await db.execute(
         query
         .where(
@@ -149,7 +160,7 @@ async def claim_next_run(
                 ExportJob.status == ExportStatus.RUNNING,
             ),
         )
-        .order_by(func.coalesce(ExtractionRun.next_attempt_at, ExtractionRun.created_at))
+        .order_by(*order)
         .with_for_update(of=ExtractionRun, skip_locked=True)
         .limit(1)
     )

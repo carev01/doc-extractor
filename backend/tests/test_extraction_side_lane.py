@@ -189,3 +189,33 @@ async def test_one_lane_setting_keeps_the_old_single_lane(monkeypatch):
     assert [name for name, *_ in worker._lanes()] == ["extraction", "export"]
     monkeypatch.setattr(settings, "worker_extraction_lanes", 2)
     assert [name for name, *_ in worker._lanes()] == ["extraction", "extraction-side", "export"]
+
+
+# ── The main lane leaves side-lane work to the side lane ─────────────────────
+# An Arctera version bump (browser-free) queued before two new Cohesity sources
+# (unknown platform: detection renders) kept the main lane on Arctera while the
+# side lane — barred from Arctera by the vendor rule — sat idle and Cohesity
+# waited. The main lane now takes the oldest run only it can handle first.
+
+async def test_main_lane_takes_its_own_work_before_older_side_lane_work(sessions):
+    async with sessions() as db:
+        await _queue(db, await _source(db, "Arctera", platform="aem_guides"))
+        cohesity = await _queue(db, await _source(db, "Cohesity", platform=None))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w")).id == cohesity
+
+
+async def test_main_lane_falls_back_to_side_lane_work_when_it_has_none(sessions):
+    async with sessions() as db:
+        arctera = await _queue(db, await _source(db, "Arctera", platform="aem_guides"))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w")).id == arctera
+
+
+async def test_with_one_lane_the_queue_stays_first_come_first_served(sessions, monkeypatch):
+    monkeypatch.setattr(settings, "worker_extraction_lanes", 1)
+    async with sessions() as db:
+        arctera = await _queue(db, await _source(db, "Arctera", platform="aem_guides"))
+        await _queue(db, await _source(db, "Cohesity", platform=None))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w")).id == arctera
