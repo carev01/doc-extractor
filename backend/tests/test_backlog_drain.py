@@ -216,6 +216,9 @@ async def test_a_scheduler_restart_does_not_fire_twice_the_same_day(sessions):
         backlog_drain._last_drain_date = None          # process restarted
         for r in await _queued(db):
             r.status = RunStatus.COMPLETED             # the run finished, backlog remains
+            # The DB stamps created_at with the real clock; put it on the
+            # test's clock, or the outcome depends on today's date.
+            r.created_at = NOW + timedelta(minutes=1)
         await db.commit()
 
         assert await maybe_drain_backlogs(db, NOW + timedelta(hours=1)) is None
@@ -229,6 +232,9 @@ async def test_drain_runs_again_the_next_day(sessions):
         await maybe_drain_backlogs(db, NOW)
         for r in await _queued(db):
             r.status = RunStatus.COMPLETED
+            # On the test's clock, not the DB's real one (this test began failing
+            # once the real date passed NOW + 1 day).
+            r.created_at = NOW + timedelta(minutes=1)
         await db.commit()
 
         assert await maybe_drain_backlogs(db, NOW + timedelta(days=1)) is not None
