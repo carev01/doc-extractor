@@ -10,7 +10,7 @@ only see vendors they hold a grant for.
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, func
+from sqlalchemy import func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,7 @@ from app.schemas.vendor import (
     VendorCreate,
     VendorUpdate,
     VendorResponse,
+    VendorListItem,
     VendorListResponse,
 )
 from app.services import change_log
@@ -67,8 +68,33 @@ async def list_vendors(
         count_q = count_q.where(Vendor.id.in_(visible))
 
     total = (await db.execute(count_q)).scalar()
-    result = await db.execute(base.order_by(Vendor.name).offset(skip).limit(limit))
-    return VendorListResponse(vendors=result.scalars().all(), total=total)
+    # Per-vendor content summary for the Vendors page, in the same query.
+    product_count = (
+        select(func.count(Product.id)).where(Product.vendor_id == Vendor.id)
+        .correlate(Vendor).scalar_subquery()
+    )
+    source_stats = (
+        select(func.count(DocumentationSource.id), func.max(DocumentationSource.last_extracted_at))
+        .join(Product, Product.id == DocumentationSource.product_id)
+        .where(Product.vendor_id == Vendor.id)
+        .correlate(Vendor)
+        .lateral()
+    )
+    rows = (await db.execute(
+        base.add_columns(product_count, *source_stats.c)
+        .join(source_stats, true())
+        .order_by(Vendor.name).offset(skip).limit(limit)
+    )).all()
+    return VendorListResponse(
+        vendors=[
+            VendorListItem.model_validate(v).model_copy(update={
+                "product_count": products or 0, "source_count": sources or 0,
+                "last_extracted_at": last,
+            })
+            for v, products, sources, last in rows
+        ],
+        total=total,
+    )
 
 
 @router.get("/{vendor_id}", response_model=VendorResponse)
@@ -102,7 +128,7 @@ async def update_vendor(
     if body.name is not None:
         vendor.name = body.name
     if body.website is not None:
-        vendor.website = body.website
+        vendor.website = body.website.strip() or None  # blank clears it
     try:
         await db.commit()
     except IntegrityError:

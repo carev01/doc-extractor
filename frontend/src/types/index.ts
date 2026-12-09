@@ -7,6 +7,11 @@ export interface Vendor {
   tier_id: string | null;
   created_at: string;
   updated_at: string;
+  /** Content summary — present on the vendor list endpoint only. */
+  product_count?: number;
+  source_count?: number;
+  /** Most recent extraction across the vendor's sources. */
+  last_extracted_at?: string | null;
 }
 
 export interface Tier {

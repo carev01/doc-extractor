@@ -27,6 +27,14 @@ class VendorResponse(BaseModel):
     updated_at: datetime
 
 
+class VendorListItem(VendorResponse):
+    """A vendor plus the content summary the Vendors page shows on each row."""
+    product_count: int = 0
+    source_count: int = 0
+    # Most recent extraction across the vendor's sources; None if never run.
+    last_extracted_at: datetime | None = None
+
+
 class VendorListResponse(BaseModel):
-    vendors: list[VendorResponse]
+    vendors: list[VendorListItem]
     total: int
