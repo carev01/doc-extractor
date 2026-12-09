@@ -3828,12 +3828,12 @@ th.num .th-sort { flex-direction: row-reverse; justify-content: flex-start; }
   background: var(--ink-2); border: 1px solid var(--line); border-radius: 999px;
   color: var(--text); font-family: var(--font-body); font-size: 0.78rem; cursor: pointer;
 }
-.tier-pill:hover { border-color: var(--text-faint); }
+.tier-pill:hover, .tier-pill[aria-expanded="true"] { background: var(--ink-3); border-color: var(--text-faint); }
 .tier-pill.is-empty { background: transparent; border-style: dashed; color: var(--text-faint); }
 .tier-pill.is-action { background: var(--amber); border-color: var(--amber); color: var(--ink-0); font-weight: 600; }
 .tier-caret { font-size: 0.6rem; opacity: 0.7; }
 .tier-menu {
-  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20;
+  position: fixed; z-index: 50;
   min-width: 10rem; margin: 0; padding: 4px; list-style: none;
   background: var(--ink-0); border: 1px solid var(--line); border-radius: var(--radius-sm);
   box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.7);

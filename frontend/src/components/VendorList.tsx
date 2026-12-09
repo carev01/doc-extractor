@@ -44,12 +44,34 @@ function TierPicker({ tiers, current, onPick, label }: {
   onPick: (tierId: string | null) => void;
   label: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  // The menu is positioned against the viewport, not its cell: table cells clip
+  // their overflow (for the ellipsis on long values), which hid an in-cell menu.
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number } | null>(null);
+  const open = pos !== null;
   const ref = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  const close = useCallback(() => setPos(null), []);
   useDismiss(open, ref, close);
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open, close]);
+  const toggle = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (open) return close();
+    const r = e.currentTarget.getBoundingClientRect();
+    const menuHeight = 36 * (tiers.length + 1) + 8;
+    const left = Math.min(r.left, window.innerWidth - 176);
+    // Open upwards when there isn't room below.
+    setPos(window.innerHeight - r.bottom < menuHeight + 8
+      ? { bottom: window.innerHeight - r.top + 4, left }
+      : { top: r.bottom + 4, left });
+  };
   const pick = (id: string | null) => {
-    setOpen(false);
+    close();
     if (id !== current) onPick(id);
   };
   return (
@@ -59,13 +81,13 @@ function TierPicker({ tiers, current, onPick, label }: {
         className={`tier-pill${current === null ? " is-empty" : ""}${current === undefined ? " is-action" : ""}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
       >
         {label}
         <span aria-hidden="true" className="tier-caret">▾</span>
       </button>
       {open && (
-        <ul className="tier-menu" role="menu">
+        <ul className="tier-menu" role="menu" style={pos}>
           {tiers.map((t) => (
             <li key={t.id} role="none">
               <button type="button" role="menuitemradio" aria-checked={t.id === current} onClick={() => pick(t.id)}>
