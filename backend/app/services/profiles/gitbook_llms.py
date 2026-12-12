@@ -28,6 +28,7 @@ Pinned per source (``platform = "gitbook_llms"``), never auto-detected: the
 TOC by detection could be re-keyed.
 """
 import re
+from dataclasses import replace
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -41,40 +42,87 @@ _LINE_RE = re.compile(r"^(?P<indent> *)- \[(?P<title>(?:\\.|[^\]\\])+)\]\((?P<ur
 _UNESCAPE_RE = re.compile(r"\\(.)")
 
 
-def parse_llms_index(text: str, root_url: str) -> list[TocEntry]:
-    """The ordered TOC described by a GitBook site's llms.txt."""
-    host = urlparse(root_url).netloc
-    out: list[TocEntry] = []
-    # Page URL at each depth, to name a nested page's parent page.
-    page_at: dict[int, str | None] = {}
-    in_pages = False
+# Sections of an llms.txt that list extras, not the page tree.
+_NOT_TREE = {"optional"}
+
+
+def _sections(text: str) -> list[tuple[str, list[str]]]:
+    """The ``## <name>`` sections of an index, each with its list lines."""
+    out: list[tuple[str, list[str]]] = []
     for line in text.splitlines():
         if line.startswith("## "):
-            # The index lives under "## Pages"; later sections ("## Optional")
-            # list extras, not the tree.
-            in_pages = line.strip() == "## Pages"
-            continue
-        m = _LINE_RE.match(line)
-        if not m or not in_pages:
-            continue
-        url = urljoin(root_url, m.group("url"))
-        if urlparse(url).netloc != host:
-            continue
-        level = len(m.group("indent")) // 2
-        title = _UNESCAPE_RE.sub(r"\1", m.group("title")).strip()
-        parent = next((page_at[d] for d in range(level - 1, -1, -1) if d in page_at), None)
-        if url.endswith("/llms.txt"):
-            out.append(TocEntry(title=title, url=None, level=level, is_article=False))
-            page_at[level] = None
-        elif url.endswith(".md"):
-            url = url[: -len(".md")]
-            out.append(TocEntry(title=title, url=url, level=level, is_article=True, parent_url=parent))
-            page_at[level] = url
-        else:
-            continue
-        for deeper in [d for d in page_at if d > level]:
-            del page_at[deeper]
+            out.append((line[3:].strip(), []))
+        elif out and _LINE_RE.match(line):
+            out[-1][1].append(line)
+    return [(name, lines) for name, lines in out if lines and name.lower() not in _NOT_TREE]
+
+
+def parse_llms_index(text: str, root_url: str, section: str | None = None) -> list[TocEntry]:
+    """The ordered TOC described by a GitBook site's llms.txt.
+
+    GitBook writes the tree in three layouts, all read here: ``## Pages`` with a
+    line per space and its pages nested beneath (helpcenter.gitprotect.io, and a
+    space's own index); one ``## <space>`` section per space with its pages
+    directly under it (learn.capstorm.com); and a site-titled section of space
+    lines (knowledgebase.autorabit.com's root). When more than one section holds
+    the tree, each section becomes a URL-less heading over its pages; *section*
+    keeps just the named one (case-insensitive), at its own levels.
+    """
+    sections = _sections(text)
+    if section is not None:
+        sections = [(n, ls) for n, ls in sections if n.lower() == section.strip().lower()]
+    headed = len(sections) > 1
+    host = urlparse(root_url).netloc
+    out: list[TocEntry] = []
+    for name, lines in sections:
+        shift = 0
+        if headed and not _LINE_RE.match(lines[0]).group("url").endswith("/llms.txt"):
+            out.append(TocEntry(title=name, url=None, level=0, is_article=False))
+            shift = 1
+        # Page URL at each depth, to name a nested page's parent page.
+        page_at: dict[int, str | None] = {}
+        for line in lines:
+            m = _LINE_RE.match(line)
+            url = urljoin(root_url, m.group("url"))
+            if urlparse(url).netloc != host:
+                continue
+            level = len(m.group("indent")) // 2
+            title = _UNESCAPE_RE.sub(r"\1", m.group("title")).strip()
+            parent = next((page_at[d] for d in range(level - 1, -1, -1) if d in page_at), None)
+            if url.endswith("/llms.txt"):
+                out.append(TocEntry(title=title, url=None, level=level + shift, is_article=False))
+                page_at[level] = None
+            elif url.endswith(".md"):
+                url = url[: -len(".md")]
+                out.append(TocEntry(title=title, url=url, level=level + shift,
+                                    is_article=True, parent_url=parent))
+                page_at[level] = url
+            else:
+                continue
+            for deeper in [d for d in page_at if d > level]:
+                del page_at[deeper]
     return out
+
+
+def subtree(entries: list[TocEntry], root_url: str) -> list[TocEntry]:
+    """The page at *root_url* and everything nested under it, re-levelled so it
+    is the top. A root that is not a page in the index (the site or a space
+    root) keeps every entry."""
+    path = urlparse(root_url).path.rstrip("/")
+    if not path:
+        return entries
+    want = urljoin(root_url, path)
+    start = next((i for i, e in enumerate(entries) if e.url == want), None)
+    if start is None:
+        return entries
+    top = entries[start]
+    kept = [top]
+    for e in entries[start + 1:]:
+        if e.level <= top.level:
+            break
+        kept.append(e)
+    return [replace(e, level=e.level - top.level, parent_url=None if e is top else e.parent_url)
+            for e in kept]
 
 
 class GitbookLlmsProfile:
@@ -86,10 +134,24 @@ class GitbookLlmsProfile:
     def detect(self, root_html: str, root_url: str) -> bool:
         return False  # pinned only — see module docstring
 
-    async def build_toc(self, root_url: str, scraper) -> list[TocEntry]:
+    async def build_toc(self, root_url: str, scraper, source=None) -> list[TocEntry]:
         p = urlparse(root_url)
-        index = await scraper.get_raw(f"{p.scheme}://{p.netloc}/llms.txt")
-        return parse_llms_index(index or "", root_url)
+        origin = f"{p.scheme}://{p.netloc}"
+        section = ((getattr(source, "profile_config", None) or {}).get("llms_section"))
+        # A source inside a space reads that space's own index first: the site
+        # root's can list only part of each space (AutoRABIT: 141 of 450 pages).
+        first = next((s for s in p.path.split("/") if s), None)
+        candidates = ([f"{origin}/{first}/llms.txt"] if first else []) + [f"{origin}/llms.txt"]
+        entries: list[TocEntry] = []
+        for index_url in candidates:
+            try:
+                index = await scraper.get_raw(index_url)
+            except Exception:
+                continue  # no such space index (404): fall back to the site's
+            entries = parse_llms_index(index or "", root_url, section=section)
+            if entries:
+                break
+        return subtree(entries, root_url)
 
     def extract_content_html(self, raw: str, url: str) -> str | None:
         soup = BeautifulSoup(raw, "html.parser")

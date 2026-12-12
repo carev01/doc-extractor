@@ -63,3 +63,12 @@ async def call_resolve_revision(resolver, template, version, scraper, source):
     if "source" in inspect.signature(resolver).parameters:
         return await resolver(template, version, scraper, source=source)
     return await resolver(template, version, scraper)
+
+
+async def call_build_toc(profile, root_url, scraper, source):
+    """Call a profile's ``build_toc``, passing *source* only to a profile that
+    declares it (``gitbook_llms`` reads ``profile_config["llms_section"]``), so
+    every other profile keeps its two-argument shape."""
+    if "source" in inspect.signature(profile.build_toc).parameters:
+        return await profile.build_toc(root_url, scraper, source=source)
+    return await profile.build_toc(root_url, scraper)
