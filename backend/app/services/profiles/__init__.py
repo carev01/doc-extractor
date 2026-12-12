@@ -48,6 +48,7 @@ from app.services.profiles import oxygen_webhelp  # noqa: F401,E402
 from app.services.profiles import dell_manuals  # noqa: F401,E402
 from app.services.profiles import skyvia  # noqa: F401,E402
 from app.services.profiles import zoho_desk  # noqa: F401,E402
+from app.services.profiles import netapp_docs  # noqa: F401,E402
 from app.services.profiles import generic  # noqa: F401,E402
 from app.services.profiles import llm  # noqa: F401,E402
 
