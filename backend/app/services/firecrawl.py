@@ -44,7 +44,7 @@ from app.services import image_describe
 from app.services import webhook_dispatcher
 from app.services.profiles import registry as profile_registry
 from app.services.profiles.base import TocEntry as ProfileTocEntry
-from app.services.profiles.base import call_resolve_revision
+from app.services.profiles.base import call_build_toc, call_resolve_revision
 from app.services.profiles.content_scope import scope_content_html, strip_selectors
 from app.services.profiles.detector import detect_platform
 import app.services.profiles.llm as llm_mod
@@ -1113,6 +1113,13 @@ class FirecrawlService:
         except Exception:
             return None
 
+    async def _source_page_dates_on(self, db, source_id) -> bool:
+        """False when the source sets ``profile_config["page_dates"] = False``."""
+        cfg = (await db.execute(
+            select(DocumentationSource.profile_config).where(DocumentationSource.id == source_id)
+        )).scalar_one_or_none() or {}
+        return cfg.get("page_dates", True) is not False
+
     async def process_article_result(
         self,
         db: AsyncSession,
@@ -1369,6 +1376,11 @@ class FirecrawlService:
         # ms.date went unseen while its pages carried a real date all along.
         last_updated, last_updated_source = page_dates.extract_last_updated(
             doc_html, page_html)
+        # A source whose site stamps nearly every page with one instant (CapStorm's
+        # CopyStorm: 29 of 30 pages share GitBook's import time) turns dates off:
+        # an honest NULL beats a shared date wearing a provenance label.
+        if last_updated is not None and not await self._source_page_dates_on(db, source_id):
+            last_updated, last_updated_source = None, None
 
         media_root = os.path.abspath(settings.media_dir)
         estimated_tokens = len(markdown_content) // 4
@@ -3060,12 +3072,14 @@ class FirecrawlService:
             # instead of being ignored until this single long call returns.
             toc_objs = await self._await_watching_control(
                 run_pk,
-                profile.build_toc(
+                call_build_toc(
+                    profile,
                     source.base_url,
                     Scraper(
                         self, checkpoint=checkpoint, auth_cookies=auth_cookies,
                         user_agent=getattr(profile, "raw_user_agent", None),
                     ),
+                    source,
                 ),
             )
             # An empty TOC on an authenticated source is how an expired session

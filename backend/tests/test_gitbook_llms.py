@@ -99,8 +99,11 @@ def test_links_off_the_site_are_left_out():
 @pytest.mark.asyncio
 async def test_build_toc_reads_the_site_root_index():
     scraper = FakeScraper({}, raw_by_url={f"{H}/llms.txt": LLMS})
-    entries = await GitbookLlmsProfile().build_toc(f"{H}/gitprotect/software-overview", scraper)
+    entries = await GitbookLlmsProfile().build_toc(ROOT, scraper)
     assert len([e for e in entries if e.is_article]) == 7
+    # A source at one page keeps that page's subtree (see the AutoRABIT tests).
+    entries = await GitbookLlmsProfile().build_toc(f"{H}/gitprotect/software-overview", scraper)
+    assert [e.title for e in entries] == ["Software overview", "System components & architecture"]
 
 
 def _body():
@@ -148,3 +151,117 @@ def test_a_title_with_escaped_brackets_is_read_whole():
     entries = parse_llms_index(text, ROOT)
     assert [(e.title, e.url) for e in entries if e.is_article] == [
         ('"DW5205: Found [x] corrupted" error', "https://helpcenter.example.io/common-issues/dw5205")]
+
+
+# --- Other llms.txt layouts (CapStorm, AutoRABIT) -------------------------------
+
+# learn.capstorm.com: one "## <space>" section per product, pages directly under
+# it, no space lines — the "## Pages" reader found 0 pages here.
+SPACES = f"""# Capstorm Learn
+
+## CopyStorm
+
+- [CopyStorm]({H}/readme.md)
+- [Best Practices]({H}/best-practices.md)
+  - [PostgreSQL Setup]({H}/best-practices/postgresql-setup.md)
+
+## CopyStorm/Restore
+
+- [CopyStorm/Restore]({H}/copystorm-restore/readme.md)
+- [Overview]({H}/copystorm-restore/overview.md)
+
+## Optional
+
+- [Status](https://status.example.io)
+"""
+
+
+def test_each_space_section_becomes_a_heading_over_its_pages():
+    assert _rows(parse_llms_index(SPACES, ROOT)) == [
+        ("CopyStorm", 0, None, False),
+        ("CopyStorm", 1, "/readme", True),
+        ("Best Practices", 1, "/best-practices", True),
+        ("PostgreSQL Setup", 2, "/best-practices/postgresql-setup", True),
+        ("CopyStorm/Restore", 0, None, False),
+        ("CopyStorm/Restore", 1, "/copystorm-restore/readme", True),
+        ("Overview", 1, "/copystorm-restore/overview", True),
+    ]
+    by_url = {e.url: e for e in parse_llms_index(SPACES, ROOT) if e.url}
+    assert by_url[f"{H}/best-practices/postgresql-setup"].parent_url == f"{H}/best-practices"
+    # A page never names a parent from the previous section.
+    assert by_url[f"{H}/copystorm-restore/readme"].parent_url is None
+
+
+def test_one_space_section_can_be_chosen():
+    assert _rows(parse_llms_index(SPACES, ROOT, section="copystorm")) == [
+        ("CopyStorm", 0, "/readme", True),
+        ("Best Practices", 0, "/best-practices", True),
+        ("PostgreSQL Setup", 1, "/best-practices/postgresql-setup", True),
+    ]
+
+
+def test_a_single_tree_section_gets_no_extra_heading():
+    # knowledgebase.autorabit.com's root: a site-titled section of space lines.
+    text = (f"# KB\n\n## AutoRABIT Knowledge Base\n\n- [Fundamentals]({H}/fundamentals/llms.txt)\n"
+            f"  - [Welcome]({H}/fundamentals/readme.md)\n")
+    assert _rows(parse_llms_index(text, ROOT)) == [
+        ("Fundamentals", 0, None, False), ("Welcome", 1, "/fundamentals/readme", True)]
+
+
+# A space's own index (knowledgebase.autorabit.com/product-guides/llms.txt). The
+# site root's index lists only part of each space there (141 of 450 pages, none
+# of AutoRABIT Vault), so a source inside a space reads the space's index.
+SPACE_INDEX = f"""# Product Guides
+
+## Pages
+
+- [ARM]({H}/product-guides/arm.md)
+  - [Setup]({H}/product-guides/arm/setup.md)
+- [AutoRABIT Vault]({H}/product-guides/vault.md)
+  - [Freemium]({H}/product-guides/vault/freemium.md)
+    - [User Registration]({H}/product-guides/vault/freemium/user-registration.md)
+  - [Backups]({H}/product-guides/vault/backups.md)
+- [CodeScan]({H}/product-guides/codescan.md)
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_source_inside_a_space_reads_that_space_and_keeps_its_subtree():
+    scraper = FakeScraper({}, raw_by_url={f"{H}/product-guides/llms.txt": SPACE_INDEX,
+                                          f"{H}/llms.txt": LLMS})
+    entries = await GitbookLlmsProfile().build_toc(f"{H}/product-guides/vault", scraper)
+    assert _rows(entries) == [
+        ("AutoRABIT Vault", 0, "/product-guides/vault", True),
+        ("Freemium", 1, "/product-guides/vault/freemium", True),
+        ("User Registration", 2, "/product-guides/vault/freemium/user-registration", True),
+        ("Backups", 1, "/product-guides/vault/backups", True),
+    ]
+    assert entries[0].parent_url is None
+    assert entries[1].parent_url == f"{H}/product-guides/vault"
+
+
+@pytest.mark.asyncio
+async def test_a_source_at_a_space_root_keeps_the_whole_space():
+    scraper = FakeScraper({}, raw_by_url={f"{H}/product-guides/llms.txt": SPACE_INDEX})
+    entries = await GitbookLlmsProfile().build_toc(f"{H}/product-guides/", scraper)
+    assert len([e for e in entries if e.is_article]) == 7
+
+
+@pytest.mark.asyncio
+async def test_without_a_space_index_the_site_index_is_read():
+    scraper = FakeScraper({}, raw_by_url={f"{H}/llms.txt": LLMS})
+    entries = await GitbookLlmsProfile().build_toc(
+        f"{H}/backup-and-recovery/microsoft-365/backup", scraper)
+    assert _rows(entries) == [
+        ("Backup", 0, "/backup-and-recovery/microsoft-365/backup", True),
+        ("Protected resources", 1, "/backup-and-recovery/microsoft-365/backup/protected-resources", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_section_comes_from_the_source_config():
+    class Source:
+        profile_config = {"llms_section": "CopyStorm"}
+    scraper = FakeScraper({}, raw_by_url={f"{H}/llms.txt": SPACES})
+    entries = await GitbookLlmsProfile().build_toc(ROOT, scraper, source=Source())
+    assert [e.title for e in entries] == ["CopyStorm", "Best Practices", "PostgreSQL Setup"]
