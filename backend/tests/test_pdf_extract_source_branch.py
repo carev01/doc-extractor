@@ -178,20 +178,20 @@ async def test_non_retryable_acquire_error_marks_failed(factory, monkeypatch):
         assert run.status == RunStatus.FAILED
 
 
-DELL_TMPL = (
+MANUAL_PDF_TMPL = (
     "https://dl.dell.com/content/{rev}-dell-avamar-{version_dashed}-"
     "administration-guide.pdf?language=en-us"
 )
 
 
-async def _dell_pdf_source(factory, base_url):
+async def _manual_pdf_source(factory, base_url):
     async with factory() as s:
         v = Vendor(name="Dell"); s.add(v); await s.flush()
         p = Product(vendor_id=v.id, name="Avamar", version="19.13"); s.add(p); await s.flush()
         src = DocumentationSource(
             product_id=p.id, name="Administration Guide", base_url=base_url,
-            source_type="pdf", platform="dell_manuals", url_template=DELL_TMPL,
-            profile_config={"dell_manual_page": "https://www.dell.com/support/manuals/"
+            source_type="pdf", platform="manual_page_pdf", url_template=MANUAL_PDF_TMPL,
+            profile_config={"manual_page": "https://www.dell.com/support/manuals/"
                             "en-us/avamar-server/avamar_administration_guide_{version}"},
         )
         s.add(src); await s.flush()
@@ -202,15 +202,15 @@ async def _dell_pdf_source(factory, base_url):
 async def test_pdf_run_resolves_the_rev_token_before_downloading(factory, monkeypatch):
     """A bump that couldn't resolve Dell's manual id carries the old one; the next
     PDF run must look it up before acquiring, or it re-imports the old release."""
-    from app.services.profiles.dell_manuals import PROFILE
+    from app.services.profiles.manual_page_pdf import PROFILE
 
-    sid, rid = await _dell_pdf_source(
+    sid, rid = await _manual_pdf_source(
         factory, "https://dl.dell.com/content/manual25955871-dell-avamar-19-13-"
                   "administration-guide.pdf?language=en-us")
     asked, fetched = [], []
 
     async def fake_resolve(self, template, version, scraper, source=None):
-        asked.append((version, source.profile_config["dell_manual_page"]))
+        asked.append((version, source.profile_config["manual_page"]))
         return "manual99999999"
 
     async def fake_run(service, db, source, run, run_pk, auth_state=None):
@@ -230,11 +230,11 @@ async def test_pdf_run_resolves_the_rev_token_before_downloading(factory, monkey
 
 
 async def test_pdf_run_keeps_base_url_when_the_lookup_fails(factory, monkeypatch):
-    from app.services.profiles.dell_manuals import PROFILE
+    from app.services.profiles.manual_page_pdf import PROFILE
 
     base = ("https://dl.dell.com/content/manual25955871-dell-avamar-19-13-"
             "administration-guide.pdf?language=en-us")
-    sid, rid = await _dell_pdf_source(factory, base)
+    sid, rid = await _manual_pdf_source(factory, base)
     fetched = []
 
     async def fake_resolve(self, template, version, scraper, source=None):

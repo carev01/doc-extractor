@@ -225,7 +225,13 @@ DocExtractor auto-detects the documentation platform and applies the appropriate
 | `flare_html5` | MadCap Flare (HTML5) | TOC + browse sequence |
 | `flare_webhelp` | MadCap Flare (WebHelp) | Skin-based TOC |
 | `oxygen_webhelp` | Oxygen XML WebHelp | TOC index parsing |
-| `salesforce` | Salesforce Help | Browserless-rendered LWC sidebar |
+| `aria_tree` | Lazy SLDS tree (e.g. Salesforce Help) | Browserless click-expanded sidebar |
+| `gitbook_llms` | GitBook | Page tree from `llms.txt` (no browser) |
+| `sidebar_menu` | Server-rendered nested sidebar | One GET of the sidebar |
+| `sidebar_fragment` | Static `sidebar.html` nav fragment | Fragment parsing |
+| `zoho_desk` | Zoho Desk help center | Public KB JSON API |
+| `edition_matrix` | Edition-comparison viewer | Embedded JSON catalog → one article per category |
+| `manual_page_pdf` | Per-release PDFs behind a manual page | `{rev}` id resolved via Browserless |
 | `fern` | Fern | API docs sidebar |
 | `rspress` | RSPress | Sidebar navigation |
 | `docfx` | Microsoft DocFX | TOC + manifest |

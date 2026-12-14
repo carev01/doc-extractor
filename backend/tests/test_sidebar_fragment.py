@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.services.html_to_md import html_to_markdown
 from app.services.page_dates import SOURCE_PAGE_MARKUP, extract_last_updated
 from app.services.profiles import registry
-from app.services.profiles.netapp_docs import NetappDocsProfile
+from app.services.profiles.sidebar_fragment import SidebarFragmentProfile
 from app.services.profiles.scraper import FakeScraper
 
 SITE = "https://docs.netapp.com/us-en/data-services-backup-recovery"
@@ -60,7 +60,7 @@ def _rows(entries):
 @pytest.mark.asyncio
 async def test_the_sidebar_fragment_is_the_ordered_tree():
     scraper = FakeScraper({}, raw_by_url={f"{SITE}/sidebar.html": SIDEBAR})
-    entries = await NetappDocsProfile().build_toc(ROOT, scraper)
+    entries = await SidebarFragmentProfile().build_toc(ROOT, scraper)
     assert _rows(entries) == [
         ("NetApp Backup and Recovery docs", 0, "index.html", None),
         ("Release notes", 0, None, None),
@@ -75,13 +75,13 @@ async def test_the_sidebar_fragment_is_the_ordered_tree():
 @pytest.mark.asyncio
 async def test_any_page_of_the_site_finds_the_site_sidebar():
     scraper = FakeScraper({}, raw_by_url={f"{SITE}/sidebar.html": SIDEBAR})
-    entries = await NetappDocsProfile().build_toc(f"{SITE}/whats-new.html", scraper)
+    entries = await SidebarFragmentProfile().build_toc(f"{SITE}/whats-new.html", scraper)
     assert len(entries) == 6
 
 
 @pytest.mark.asyncio
 async def test_an_unreachable_sidebar_gives_no_tree():
-    assert await NetappDocsProfile().build_toc(ROOT, FakeScraper({}, raw_by_url={})) == []
+    assert await SidebarFragmentProfile().build_toc(ROOT, FakeScraper({}, raw_by_url={})) == []
 
 
 PAGE = f"""<html><body><nav id="ie-new-header">NetApp docs</nav>
@@ -101,7 +101,7 @@ PAGE = f"""<html><body><nav id="ie-new-header">NetApp docs</nav>
 
 
 def _body():
-    return NetappDocsProfile().extract_content_html(PAGE, f"{SITE}/whats-new.html")
+    return SidebarFragmentProfile().extract_content_html(PAGE, f"{SITE}/whats-new.html")
 
 
 def test_content_keeps_heading_and_text_and_drops_the_chrome():
@@ -124,12 +124,12 @@ def test_image_urls_are_absolute():
 
 
 def test_a_page_without_the_article_text_is_skipped():
-    assert NetappDocsProfile().extract_content_html("<html><body><article id='main'></article></body></html>", ROOT) is None
+    assert SidebarFragmentProfile().extract_content_html("<html><body><article id='main'></article></body></html>", ROOT) is None
 
 
-def test_it_detects_netapp_doc_sites():
-    p = NetappDocsProfile()
+def test_it_detects_sidebar_fragment_sites():
+    p = SidebarFragmentProfile()
     assert p.detect(SHELL, ROOT)
     assert not p.detect("<html><body><ul><li><a href='/x'>x</a></li></ul></body></html>", "https://docs.example.com/")
-    reg = registry.get("netapp_docs")
+    reg = registry.get("sidebar_fragment")
     assert reg is not None and reg.browser_free and reg.content_engine == "raw_http"

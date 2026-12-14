@@ -1,4 +1,4 @@
-"""Salesforce Help documentation profile.
+"""Click-expanded lazy SLDS trees (``li[aria-level]``) rendered via Browserless — e.g. Salesforce Help.
 
 Salesforce Help (help.salesforce.com) is a Lightning/Experience-Cloud SPA.
 The doc-set TOC renders as an SLDS tree. In the newer "xcloud" experience the
@@ -23,7 +23,7 @@ Two things changed from the older tree and broke the previous extractor:
    already expanded to the active page.
 
 So TOC discovery now depth-first *expands* the tree via Browserless
-(``expand_salesforce_tree``) rather than reading a one-shot render. The source
+(``expand_aria_tree``) rather than reading a one-shot render. The source
 URL is the **subtree anchor**: we capture that page and its descendants only,
 identified by the ``id=<KEY>`` query param. The same article can appear multiple
 times in the tree, so it is deduplicated by key, keeping the first occurrence.
@@ -55,8 +55,8 @@ def _article_id(href: str) -> str | None:
     return m.group(1) if m else None
 
 
-class SalesforceProfile:
-    name = "salesforce"
+class AriaTreeProfile:
+    name = "aria_tree"
     # Salesforce Help renders its nav tree AND article body inside shadow DOM
     # (Lightning Web Components), which Firecrawl can't serialise. Both TOC
     # discovery and content scraping therefore go through Browserless, which can
@@ -80,14 +80,14 @@ class SalesforceProfile:
         the ``id=<KEY>`` query param; when the URL carries no key (a doc-set root),
         the whole ``ul.tree`` is walked.
 
-        ``scraper.expand_salesforce_tree`` depth-first expands the (lazy) tree and
+        ``scraper.expand_aria_tree`` depth-first expands the (lazy) tree and
         returns ``{title, href, level}`` with a 0-based depth relative to the
         anchor. We then:
         1. Deduplicate by article id, keeping the first occurrence.
         2. Assign parent_url via a level stack.
         """
         anchor_id = _article_id(root_url)
-        items = await scraper.expand_salesforce_tree(root_url, anchor_id)
+        items = await scraper.expand_aria_tree(root_url, anchor_id)
 
         entries: list[TocEntry] = []
         seen_ids: set[str] = set()          # article key strings
@@ -137,5 +137,5 @@ class SalesforceProfile:
         }
 
 
-PROFILE = SalesforceProfile()
+PROFILE = AriaTreeProfile()
 registry.register(PROFILE)
