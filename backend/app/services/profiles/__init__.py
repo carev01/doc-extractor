@@ -20,7 +20,7 @@ from app.services.profiles import intercom  # noqa: F401,E402
 from app.services.profiles import intercom_docs  # noqa: F401,E402
 from app.services.profiles import freshdesk  # noqa: F401,E402
 from app.services.profiles import confluence  # noqa: F401,E402
-from app.services.profiles import salesforce  # noqa: F401,E402
+from app.services.profiles import aria_tree  # noqa: F401,E402
 from app.services.profiles import warmup_listgroup  # noqa: F401,E402
 from app.services.profiles import category_accordion  # noqa: F401,E402
 from app.services.profiles import release_notes  # noqa: F401,E402
@@ -45,10 +45,10 @@ from app.services.profiles import aem_guides  # noqa: F401,E402
 from app.services.profiles import rspress  # noqa: F401,E402
 from app.services.profiles import fern  # noqa: F401,E402
 from app.services.profiles import oxygen_webhelp  # noqa: F401,E402
-from app.services.profiles import dell_manuals  # noqa: F401,E402
-from app.services.profiles import skyvia  # noqa: F401,E402
+from app.services.profiles import manual_page_pdf  # noqa: F401,E402
+from app.services.profiles import sidebar_menu  # noqa: F401,E402
 from app.services.profiles import zoho_desk  # noqa: F401,E402
-from app.services.profiles import netapp_docs  # noqa: F401,E402
+from app.services.profiles import sidebar_fragment  # noqa: F401,E402
 from app.services.profiles import edition_matrix  # noqa: F401,E402
 from app.services.profiles import generic  # noqa: F401,E402
 from app.services.profiles import llm  # noqa: F401,E402

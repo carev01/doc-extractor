@@ -36,10 +36,10 @@ pytestmark = pytest.mark.asyncio
 
 BROWSER_FREE = {
     "aem_guides", "docfx", "document360", "fern", "gitbook_llms", "grouped_nav", "helpjuice",
-    "netapp_docs",
+    "sidebar_fragment",
     "edition_matrix",
     "intercom_docs", "json_toc", "mindtouch", "oxygen_webhelp", "prerendered_toc",
-    "skyvia", "sphinx", "zendesk", "zoho_desk", "zoomin",
+    "sidebar_menu", "sphinx", "zendesk", "zoho_desk", "zoomin",
 }
 
 

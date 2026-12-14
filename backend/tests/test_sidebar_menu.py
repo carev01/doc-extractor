@@ -17,7 +17,7 @@ from app.services.html_to_md import html_to_markdown
 from app.services.page_dates import SOURCE_PAGE_MARKUP, extract_last_updated
 from app.services.profiles import registry
 from app.services.profiles.scraper import FakeScraper
-from app.services.profiles.skyvia import SkyviaProfile
+from app.services.profiles.sidebar_menu import SidebarMenuProfile
 
 ROOT = "https://docs.skyvia.com/overview.html"
 H = "https://docs.skyvia.com"
@@ -68,7 +68,7 @@ def _rows(entries):
 @pytest.mark.asyncio
 async def test_the_sidebar_is_the_ordered_tree():
     scraper = FakeScraper({}, raw_by_url={ROOT: PAGE})
-    entries = await SkyviaProfile().build_toc(ROOT, scraper)
+    entries = await SidebarMenuProfile().build_toc(ROOT, scraper)
     assert _rows(entries) == [
         ("Overview", 0, "/overview.html", None),
         ("Account Management", 0, "/account-management/", None),
@@ -83,11 +83,11 @@ async def test_the_sidebar_is_the_ordered_tree():
 @pytest.mark.asyncio
 async def test_a_page_without_the_sidebar_gives_no_tree():
     scraper = FakeScraper({}, raw_by_url={ROOT: "<html><body><p>maintenance</p></body></html>"})
-    assert await SkyviaProfile().build_toc(ROOT, scraper) == []
+    assert await SidebarMenuProfile().build_toc(ROOT, scraper) == []
 
 
 def _body():
-    return SkyviaProfile().extract_content_html(PAGE, f"{H}/account-management/account-security.html")
+    return SidebarMenuProfile().extract_content_html(PAGE, f"{H}/account-management/account-security.html")
 
 
 def test_content_keeps_the_article_and_drops_the_chrome():
@@ -109,12 +109,12 @@ def test_image_urls_are_absolute():
 
 
 def test_a_page_without_the_content_container_is_skipped():
-    assert SkyviaProfile().extract_content_html("<html><body><main></main></body></html>", ROOT) is None
+    assert SidebarMenuProfile().extract_content_html("<html><body><main></main></body></html>", ROOT) is None
 
 
-def test_it_detects_only_the_skyvia_layout():
-    p = SkyviaProfile()
+def test_it_detects_only_the_sidebar_menu_layout():
+    p = SidebarMenuProfile()
     assert p.detect(PAGE, ROOT)
     assert not p.detect('<nav class="sidebar-menu"><ul><li><a href="/x">x</a></li></ul></nav>', ROOT)
-    reg = registry.get("skyvia")
+    reg = registry.get("sidebar_menu")
     assert reg is not None and reg.browser_free and reg.content_engine == "raw_http"

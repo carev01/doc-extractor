@@ -1,4 +1,4 @@
-"""NetApp documentation (docs.netapp.com/us-en/<site>/) — static sidebar fragment.
+"""Doc sites whose nav loads from a static ``<site>/sidebar.html`` fragment — e.g. docs.netapp.com/us-en/<site>/.
 
 Every NetApp doc site loads its left nav at runtime from ``<site>/sidebar.html``
 (the page itself carries ~65 header/footer links), a static fragment holding the
@@ -26,8 +26,8 @@ from app.services.profiles.base import TocEntry
 _SITE_RE = re.compile(r"^(/[a-z]{2}-[a-z]{2}/[^/]+/)")
 
 
-class NetappDocsProfile:
-    name = "netapp_docs"
+class SidebarFragmentProfile:
+    name = "sidebar_fragment"
     content_engine = "raw_http"
     # TOC and content are plain HTTP: eligible for the worker's side lane.
     browser_free = True
@@ -92,5 +92,5 @@ class NetappDocsProfile:
         return {"includeTags": ["article"], "onlyMainContent": False}
 
 
-PROFILE = NetappDocsProfile()
+PROFILE = SidebarFragmentProfile()
 registry.register(PROFILE)

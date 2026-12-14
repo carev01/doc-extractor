@@ -1,4 +1,4 @@
-"""Dell manual PDFs (``dl.dell.com/content/manual<id>-<slug>.pdf``).
+"""PDFs whose id is re-minted per release, resolved from the guide's manual page — e.g. Dell (``dl.dell.com/content/manual<id>-<slug>.pdf``).
 
 Dell serves each guide as a PDF whose ``manual<id>`` is the file's only identity:
 the slug after it is cosmetic (any slug, even one naming the wrong release, serves
@@ -11,7 +11,7 @@ id is therefore this platform's ``{rev}``, and the slug's release is
 What *is* derivable is the guide's manual page,
 ``www.dell.com/support/manuals/en-us/<product>/<doc code>_<version>``, which links
 the current PDF. The doc code isn't recoverable from the PDF URL, so each source
-stores its page as a template in ``profile_config["dell_manual_page"]`` and
+stores its page as a template in ``profile_config["manual_page"]`` and
 ``resolve_revision`` reads the English PDF's id off that page. Two pitfalls,
 both measured from our egress on 2026-11-05:
 
@@ -50,8 +50,8 @@ async def _fetch_page(url: str) -> str | None:
     return await BrowserlessClient().dom_html(url)
 
 
-class DellManualsProfile:
-    name = "dell_manuals"
+class ManualPagePdfProfile:
+    name = "manual_page_pdf"
 
     def detect(self, root_html: str, root_url: str) -> bool:
         return False
@@ -82,18 +82,18 @@ class DellManualsProfile:
         *version*. None (never a guess) when the source has no page configured,
         the page doesn't answer, or it links no English PDF."""
         page = ((getattr(source, "profile_config", None) or {})
-                .get("dell_manual_page"))
+                .get("manual_page"))
         if not page or not version:
             return None
         url = resolve_template(page, version) + "?lang=en-us"
         try:
             text = await _fetch_page(url)
         except Exception as exc:
-            logger.warning("Dell manual page %s failed: %s", url, exc)
+            logger.warning("Manual page %s failed: %s", url, exc)
             return None
         m = _PAGE_LINK_RE.search(html_lib.unescape(text or ""))
         return m.group(1) if m else None
 
 
-PROFILE = DellManualsProfile()
+PROFILE = ManualPagePdfProfile()
 registry.register(PROFILE)

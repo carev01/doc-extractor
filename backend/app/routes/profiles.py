@@ -32,7 +32,7 @@ _LABELS: dict[str, str] = {
     "intercom": "Intercom",
     "freshdesk": "Freshdesk",
     "confluence": "Confluence",
-    "salesforce": "Salesforce",
+    "aria_tree": "ARIA Tree (click-expanded)",
     "warmup_listgroup": "Warm-up + List Group",
     "category_accordion": "Category Accordion",
     "release_notes": "Release Notes",

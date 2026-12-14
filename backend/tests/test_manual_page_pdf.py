@@ -1,4 +1,4 @@
-"""The ``dell_manuals`` profile: resolving a Dell PDF's per-release id ({rev}).
+"""The ``manual_page_pdf`` profile: resolving a Dell PDF's per-release id ({rev}).
 
 Dell serves each manual as ``dl.dell.com/content/manual<id>-<slug>.pdf``. The
 ``manual<id>`` is the file's only identity (the slug is cosmetic — any slug, even
@@ -19,8 +19,8 @@ import types
 
 import pytest
 
-from app.services.profiles import dell_manuals
-from app.services.profiles.dell_manuals import PROFILE
+from app.services.profiles import manual_page_pdf
+from app.services.profiles.manual_page_pdf import PROFILE
 from app.services.versioning import (
     extract_revision,
     resolve_template,
@@ -48,7 +48,7 @@ PAGE_HTML = """
 def _source(page=PAGE):
     return types.SimpleNamespace(
         name="Avamar Administration Guide",
-        profile_config={"dell_manual_page": page} if page else None,
+        profile_config={"manual_page": page} if page else None,
     )
 
 
@@ -61,7 +61,7 @@ def _resolve(monkeypatch, html, source=None, version="19.12"):
             raise html
         return html
 
-    monkeypatch.setattr(dell_manuals, "_fetch_page", fake_fetch)
+    monkeypatch.setattr(manual_page_pdf, "_fetch_page", fake_fetch)
     rev = asyncio.run(PROFILE.resolve_revision(
         TMPL, version, scraper=None, source=source or _source()
     ))

@@ -384,7 +384,7 @@ export default async function ({ page, context }) {
 # ``budgetMs`` hard-caps the in-page walk and sets ``truncated`` when hit; the
 # caller raises rather than returning a partial tree, so a truncated TOC can never
 # be mistaken for a shrunken doc set (which would mass-remove articles).
-_SF_TREE_EXPAND_CODE = r"""
+_ARIA_TREE_EXPAND_CODE = r"""
 export default async function ({ page, context }) {
   const { url, anchorId, waitMs, budgetMs } = context;
   const authState = context.authState;
@@ -805,7 +805,7 @@ class BrowserlessClient:
         )
         return data.get("html", "")
 
-    async def expand_salesforce_tree(self, target_url: str, anchor_id: str | None = None,
+    async def expand_aria_tree(self, target_url: str, anchor_id: str | None = None,
                                      client: httpx.AsyncClient | None = None,
                                      auth_state: dict | None = None) -> list[dict]:
         """Read a Salesforce Help (xcloud) SLDS nav tree and return ordered nodes.
@@ -823,7 +823,7 @@ class BrowserlessClient:
         # Leave headroom for navigation + hydration inside the same session.
         budget_ms = max(60_000, timeout_ms - 120_000)
         data = await self._post(
-            _SF_TREE_EXPAND_CODE,
+            _ARIA_TREE_EXPAND_CODE,
             {"url": target_url, "anchorId": anchor_id, "waitMs": self.wait_ms,
              "budgetMs": budget_ms, "authState": auth_state},
             target_url, client,
@@ -834,11 +834,11 @@ class BrowserlessClient:
         toc = toc if isinstance(toc, list) else []
         if data.get("truncated"):
             raise BrowserlessError(
-                f"Salesforce tree walk hit its {budget_ms}ms budget for {target_url} "
+                f"ARIA tree walk hit its {budget_ms}ms budget for {target_url} "
                 f"after {len(toc)} nodes — refusing to return a partial TOC"
             )
         if data.get("clicks"):
-            logger.info("Salesforce tree walk for %s needed %s expand click(s)",
+            logger.info("ARIA tree walk for %s needed %s expand click(s)",
                         target_url, data.get("clicks"))
         return toc
 

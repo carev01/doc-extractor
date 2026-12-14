@@ -1,4 +1,4 @@
-"""Skyvia documentation (docs.skyvia.com) — a server-rendered sidebar, no browser.
+"""Server-rendered nested sidebar menus (``nav.sidebar-menu``), no browser — e.g. docs.skyvia.com.
 
 Every page carries the complete navigation in ``nav.sidebar-menu``: nested
 ``ul > li.nav-item`` lists, each item an ``<a>`` followed by a
@@ -22,8 +22,8 @@ from app.services.profiles import registry
 from app.services.profiles.base import TocEntry
 
 
-class SkyviaProfile:
-    name = "skyvia"
+class SidebarMenuProfile:
+    name = "sidebar_menu"
     content_engine = "raw_http"
     # TOC and content are plain HTTP: eligible for the worker's side lane.
     browser_free = True
@@ -78,5 +78,5 @@ class SkyviaProfile:
         return {"includeTags": ["main"], "onlyMainContent": False}
 
 
-PROFILE = SkyviaProfile()
+PROFILE = SidebarMenuProfile()
 registry.register(PROFILE)
