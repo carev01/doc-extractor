@@ -185,9 +185,11 @@ export default function ScheduleView() {
 
   return (
     <section className="jobs-section">
-      <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem", flexWrap: "wrap" }}>
+      <div className="filter-bar">
         <input
           type="search"
+          className="filter-search"
+          aria-label="Filter vendor or product"
           placeholder="Filter vendor / product"
           value={text}
           onChange={(e) => setText(e.target.value)}
