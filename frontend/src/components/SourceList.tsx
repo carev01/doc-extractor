@@ -21,6 +21,8 @@ import {
   createPdfSourceFromUrl,
   uploadPdfSource,
   replacePdfFile,
+  replaceUploadedPage,
+  uploadPageSource,
   authRealmApi,
   getEnrichmentStats,
   enrichSource,
@@ -84,9 +86,11 @@ export default function SourceList({
   const [enrichment, setEnrichment] = useState<Map<string, SourceEnrichment>>(new Map());
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
-  const [addKind, setAddKind] = useState<"web" | "pdf_url" | "pdf_upload">("web");
+  const [addKind, setAddKind] = useState<"web" | "pdf_url" | "pdf_upload" | "page_upload">("web");
   const [pdfUrl, setPdfUrl] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [pageUrl, setPageUrl] = useState("");
+  const [pageFile, setPageFile] = useState<File | null>(null);
   const [authRealmId, setAuthRealmId] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -159,6 +163,11 @@ export default function SourceList({
         });
         setBaseUrl("");
         setTemplatize(true);
+      } else if (addKind === "page_upload") {
+        if (!pageFile) return;
+        await uploadPageSource(product.id, name.trim(), pageUrl.trim(), pageFile);
+        setPageUrl("");
+        setPageFile(null);
       } else if (addKind === "pdf_url") {
         await createPdfSourceFromUrl(product.id, name.trim(), pdfUrl.trim(), authRealmId || null);
       } else {
@@ -246,6 +255,7 @@ export default function SourceList({
           <option value="web">Web URL</option>
           <option value="pdf_url">PDF from URL</option>
           <option value="pdf_upload">PDF upload</option>
+          <option value="page_upload">Saved page (HTML or zip)</option>
         </select>
         {addKind === "web" && (
           <input
@@ -273,6 +283,25 @@ export default function SourceList({
             required
           />
         )}
+        {addKind === "page_upload" && (
+          <>
+            <input
+              type="url"
+              placeholder="The page's address (never fetched)"
+              title="Used as the article's link and identity only — DocExtractor does not contact this site"
+              value={pageUrl}
+              onChange={(e) => setPageUrl(e.target.value)}
+              required
+            />
+            <input
+              type="file"
+              accept=".html,.htm,.zip,text/html,application/zip"
+              title="The page saved from your browser, or a zip of it with its _files folder"
+              onChange={(e) => setPageFile(e.target.files?.[0] ?? null)}
+              required
+            />
+          </>
+        )}
         {addKind === "web" && product.version && baseUrl.includes(product.version) && (
           <label className="templatize-hint">
             <input
@@ -284,7 +313,7 @@ export default function SourceList({
             <code>{baseUrl.replaceAll(product.version, "{version}")}</code>
           </label>
         )}
-        {authRealms.length > 0 && (
+        {authRealms.length > 0 && addKind !== "page_upload" && (
           <select
             value={authRealmId}
             onChange={(e) => setAuthRealmId(e.target.value)}
@@ -918,6 +947,28 @@ function SourceItem({
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) replacePdfFile(source.id, f).then(() => onSourceChanged());
+              }}
+            />
+          </label>
+        )}
+        {source.source_type === "html" && (
+          <label
+            className="link-btn"
+            style={{ cursor: "pointer" }}
+            title="Upload a newer save of this page (.html or .zip); a run is queued"
+          >
+            Replace page
+            <input
+              type="file"
+              accept=".html,.htm,.zip,text/html,application/zip"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  replaceUploadedPage(source.id, f)
+                    .then(() => onSourceChanged())
+                    .catch((err) => setItemError(apiError(err, "Failed to replace the page")));
+                }
               }}
             />
           </label>

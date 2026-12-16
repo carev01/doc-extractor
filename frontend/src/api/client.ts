@@ -691,6 +691,36 @@ export async function replacePdfFile(
   return res.data;
 }
 
+// ── Uploaded pages ──
+// A page saved in the operator's browser (the .html, or a .zip with its files
+// folder). `pageUrl` is the page's real address — its identity and link, never
+// fetched. Creating or replacing one queues a run.
+
+export async function uploadPageSource(
+  productId: string,
+  name: string,
+  pageUrl: string,
+  file: File,
+): Promise<DocumentationSource> {
+  const form = new FormData();
+  form.append("product_id", productId);
+  form.append("name", name);
+  form.append("page_url", pageUrl);
+  form.append("file", file);
+  const res = await api.post<DocumentationSource>("/sources/html", form);
+  return res.data;
+}
+
+export async function replaceUploadedPage(
+  sourceId: string,
+  file: File,
+): Promise<DocumentationSource> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await api.put<DocumentationSource>(`/sources/${sourceId}/html`, form);
+  return res.data;
+}
+
 // ── Auth Realms ──
 
 export const authRealmApi = {

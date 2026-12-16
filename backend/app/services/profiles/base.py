@@ -77,14 +77,7 @@ async def call_resolve_revision(resolver, template, version, scraper, source):
 async def call_build_toc(profile, root_url, scraper, source):
     """Call a profile's ``build_toc``, passing *source* only to a profile that
     declares it (``gitbook_llms`` reads ``profile_config["llms_section"]``), so
-    every other profile keeps its two-argument shape.
-
-    A source with ``profile_config["single_page"]`` is its root page alone: no
-    tree discovery (a sidebar expansion or crawl of the whole site it sits in),
-    one article titled after the source. The profile still fetches and scopes
-    its content, so a login realm and the site's own scoping apply as usual."""
-    if ((getattr(source, "profile_config", None) or {}).get("single_page")):
-        return [TocEntry(title=source.name, url=root_url, level=0)]
+    every other profile keeps its two-argument shape."""
     if "source" in inspect.signature(profile.build_toc).parameters:
         return await profile.build_toc(root_url, scraper, source=source)
     return await profile.build_toc(root_url, scraper)

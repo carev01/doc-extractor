@@ -1,53 +1,19 @@
-"""A source can be one page (``profile_config["single_page"] = True``).
+"""zDocs pages authored in MadCap Flare keep their collapsed sections and icons readable.
 
-Some pages worth keeping sit inside a large documentation site whose profile
-would crawl the whole tree: Cohesity's "Initial Cluster Setup" hub lives in the
-zDocs setup publication, and ``collapsible_sidebar`` would expand and store that
-publication's entire sidebar. With the switch, the TOC is the base_url alone —
-still fetched and scoped by the site's own profile (so a login realm and the
-profile's content scoping apply as usual), titled after the source.
+Cohesity's "Initial Cluster Setup" hub hides each hardware model in a Flare
+drop-down, and its Third-Party Software Support Matrix marks cells with check /
+cross icons explained once in a legend. Both arrive as uploaded pages
+(``page_upload``) and are scoped by ``collapsible_sidebar``.
 """
-import asyncio
 import os
 import sys
-import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.services.html_to_md import html_to_markdown
-from app.services.profiles.base import TocEntry, call_build_toc
 from app.services.profiles.collapsible_sidebar import PROFILE as ZDOCS
 
 URL = "https://docs.example.com/docs/setup/Welcome/InitialClusterSetup.htm"
-
-
-class Crawler:
-    """A profile whose tree discovery must not run for a single-page source."""
-    name = "crawler"
-
-    def __init__(self):
-        self.called = False
-
-    async def build_toc(self, root_url, scraper):
-        self.called = True
-        return [TocEntry(title="A", url=root_url, level=0), TocEntry(title="B", url=root_url + "/b", level=0)]
-
-
-def _source(cfg):
-    return types.SimpleNamespace(name="Initial Cluster Setup", base_url=URL, profile_config=cfg)
-
-
-def test_a_single_page_source_is_its_base_url_alone():
-    p = Crawler()
-    toc = asyncio.run(call_build_toc(p, URL, scraper=None, source=_source({"single_page": True})))
-    assert [(e.title, e.url, e.level, e.is_article) for e in toc] == [("Initial Cluster Setup", URL, 0, True)]
-    assert not p.called  # no sidebar expansion, no crawl
-
-
-def test_other_sources_still_discover_their_tree():
-    p = Crawler()
-    toc = asyncio.run(call_build_toc(p, URL, scraper=None, source=_source(None)))
-    assert p.called and len(toc) == 2
 
 
 PAGE = """<html><body><main><article class="prose"><div role="main" id="mc-main-content">
