@@ -12,3 +12,18 @@ os.environ["DOCEXTRACTOR_FIRECRAWL_API_URL"] = "http://firecrawl.invalid"
 os.environ.setdefault("DOCEXTRACTOR_DOCLING_SERVE_TRANSIENT_WINDOW", "0")
 # bcrypt's minimum work factor; production keeps the default of 12.
 os.environ.setdefault("DOCEXTRACTOR_AUTH_BCRYPT_ROUNDS", "4")
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_availability_probe(monkeypatch):
+    """A version bump probes each {version}-only source's new URL (version_hold).
+    Tests never reach the network: the probe answers "can't tell" unless a test
+    sets its own."""
+    from app.services import version_hold
+
+    async def _unknown(url, user_agent=None):
+        return None
+
+    monkeypatch.setattr(version_hold, "probe_url", _unknown)

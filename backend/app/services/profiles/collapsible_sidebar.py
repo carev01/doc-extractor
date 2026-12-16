@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from bs4 import BeautifulSoup
 
 from app.services.profiles import registry
+from app.services.profiles.base import NotPublished
 from app.services.profiles.base import TocEntry
 
 _SIDEBAR_SELECTOR = "div[data-slot='sidebar-inner']"
@@ -222,12 +223,21 @@ class CollapsibleSidebarProfile:
             html = await scraper.get_raw(landing)
         except Exception:
             return None
+        release = rf"/docs/{re.escape(m.group('product'))}/{re.escape(version)}/"
         hit = re.search(
-            rf"/docs/{re.escape(m.group('product'))}/{re.escape(version)}"
-            rf"/{m.group('pub')}-(\d+)-{m.group('variant')}\b",
-            html or "",
+            rf"{release}{m.group('pub')}-(\d+)-{m.group('variant')}\b", html or "",
         )
-        return hit.group(1) if hit else None
+        if hit:
+            return hit.group(1)
+        # The release's landing lists its publications; one that lists others but
+        # not this one is a release the vendor didn't re-publish this guide in
+        # (NetBackup 11.2.0.1: 33 guides, no Kubernetes guide). An unknown
+        # release serves an error shell listing none, which stays "can't tell".
+        if re.search(rf"{release}\d+-\d+-\d+", html or ""):
+            raise NotPublished(
+                f"publication {m.group('pub')} is not listed for {version}"
+            )
+        return None
 
     def extract_content_html(self, raw: str, url: str) -> str | None:
         """Scope a raw page to its ``<article>`` body and absolutise its images.

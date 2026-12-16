@@ -464,9 +464,11 @@ async def update_source(
                     select(Product).where(Product.id == source.product_id)
                 )
             ).scalar_one_or_none()
-            if product and product.version:
+            # A held source stays at its own release (version_hold).
+            version = source.held_version or (product.version if product else None)
+            if version:
                 source.base_url = _resolve_with_carried_revision(
-                    body.url_template, product.version, source.base_url
+                    body.url_template, version, source.base_url
                 )
     if body.platform is not None:
         # "" / "auto" clears the override so detection runs again next extraction.

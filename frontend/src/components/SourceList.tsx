@@ -759,6 +759,17 @@ function SourceItem({
           </div>
         )}
 
+        {productVersion && source.held_version && (
+          <div className="item-meta">
+            <span
+              className="sub"
+              title={`The vendor has not published this guide for ${productVersion}; each run checks again.`}
+            >
+              Stays on {source.held_version} (not published for {productVersion})
+            </span>
+          </div>
+        )}
+
         {productVersion && !canWrite && source.url_template && (
           <div className="item-meta">
             <span className="sub">Template: <UrlTemplate value={source.url_template} /></span>
