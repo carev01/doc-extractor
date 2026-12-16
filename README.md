@@ -231,6 +231,7 @@ DocExtractor auto-detects the documentation platform and applies the appropriate
 | `sidebar_fragment` | Static `sidebar.html` nav fragment | Fragment parsing |
 | `zoho_desk` | Zoho Desk help center | Public KB JSON API |
 | `edition_matrix` | Edition-comparison viewer | Embedded JSON catalog → one article per category |
+| `children_endpoint_tree` | Element UI tree with a children endpoint (help.msp360.com) | Tree read branch by branch over plain HTTP; body `#content` |
 | `manual_page_pdf` | Per-release PDFs behind a manual page | `{rev}` id resolved via Browserless |
 | `fern` | Fern | API docs sidebar |
 | `rspress` | RSPress | Sidebar navigation |

@@ -39,6 +39,7 @@ BROWSER_FREE = {
     "aem_guides", "docfx", "document360", "fern", "gitbook_llms", "grouped_nav", "helpjuice",
     "sidebar_fragment",
     "edition_matrix",
+    "children_endpoint_tree",
     "intercom_docs", "json_toc", "mindtouch", "oxygen_webhelp", "prerendered_toc",
     "sidebar_menu", "sphinx", "zendesk", "zoho_desk", "zoomin",
 }

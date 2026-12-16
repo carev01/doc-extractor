@@ -50,6 +50,7 @@ from app.services.profiles import sidebar_menu  # noqa: F401,E402
 from app.services.profiles import zoho_desk  # noqa: F401,E402
 from app.services.profiles import sidebar_fragment  # noqa: F401,E402
 from app.services.profiles import edition_matrix  # noqa: F401,E402
+from app.services.profiles import children_endpoint_tree  # noqa: F401,E402
 from app.services.profiles import generic  # noqa: F401,E402
 from app.services.profiles import llm  # noqa: F401,E402
 
