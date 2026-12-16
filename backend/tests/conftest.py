@@ -27,3 +27,15 @@ def _no_availability_probe(monkeypatch):
         return None
 
     monkeypatch.setattr(version_hold, "probe_url", _unknown)
+
+
+@pytest.fixture(autouse=True)
+def _no_status_icon_vlm(monkeypatch):
+    """PDF conversion classifies table icons with the vision model
+    (pdf_table_icons); tests never call it unless they pass their own."""
+    from app.services import pdf_table_icons
+
+    async def _unknown(uri, client=None):
+        return None
+
+    monkeypatch.setattr(pdf_table_icons, "classify_status_icon", _unknown)

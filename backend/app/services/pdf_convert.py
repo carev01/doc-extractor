@@ -25,7 +25,7 @@ from app.core.config import settings
 
 if TYPE_CHECKING:
     from app.services.pdf_import import Segment
-from app.services import docling_client
+from app.services import docling_client, pdf_table_icons
 from app.services.docling_client import DoclingServeError, _PAGE_BREAK
 from app.services.sanitize import sanitize_markdown
 
@@ -198,6 +198,10 @@ async def _convert_docling_batched(
             batch_bytes, image_export_mode="embedded",
             page_break_placeholder=_PAGE_BREAK, on_poll=on_poll,
         )
+        # Icons back into their table cells — before the page offset (pictures
+        # aren't re-based, so they match tables only on the batch's own numbers)
+        # and before the images are content-addressed.
+        doc = await pdf_table_icons.reseat_table_icons(doc)
         _offset_page_nos(doc, start - 1)
         # Content-address this batch's images now and drop the base64 from the
         # markdown — otherwise every batch's embedded base64 is held across the
@@ -465,6 +469,7 @@ async def convert_pdf(pdf_bytes: bytes, on_poll=None, on_progress=None) -> Conve
                 pdf_bytes, image_export_mode="embedded",
                 page_break_placeholder=_PAGE_BREAK, on_poll=on_poll,
             )
+            doc = await pdf_table_icons.reseat_table_icons(doc)
         if not (doc.get("md_content") or "").strip():
             raise DoclingServeError("empty markdown")
         return await asyncio.to_thread(_build_converted_doc, doc, pdf_bytes)
