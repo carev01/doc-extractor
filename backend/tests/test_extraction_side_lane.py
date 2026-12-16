@@ -190,10 +190,19 @@ async def test_each_runs_log_holds_only_its_own_lines(sessions):
 
 
 async def test_one_lane_setting_keeps_the_old_single_lane(monkeypatch):
+    monkeypatch.setattr(settings, "pdf_prefetch_enabled", False)
     monkeypatch.setattr(settings, "worker_extraction_lanes", 1)
     assert [name for name, *_ in worker._lanes()] == ["extraction", "export"]
     monkeypatch.setattr(settings, "worker_extraction_lanes", 2)
     assert [name for name, *_ in worker._lanes()] == ["extraction", "extraction-side", "export"]
+
+
+async def test_the_pdf_prefetch_lane_runs_beside_the_others(monkeypatch):
+    monkeypatch.setattr(settings, "worker_extraction_lanes", 2)
+    monkeypatch.setattr(settings, "pdf_prefetch_enabled", True)
+    assert [name for name, *_ in worker._lanes()] == [
+        "extraction", "extraction-side", "export", "pdf-prefetch"]
+    assert [name for name, *_ in worker._lanes("enrichment")] == ["enrichment"]
 
 
 # ── The main lane leaves side-lane work to the side lane ─────────────────────

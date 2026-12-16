@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     # runs of browser-free sources (no Firecrawl/Browserless, no login realm, no
     # PDF) of a vendor with nothing else running; 1 = one extraction at a time.
     worker_extraction_lanes: int = Field(default=2, ge=1, le=2)
+    # Download a queued login-walled PDF while its session is live and convert
+    # the staged copy on its turn (pdf_prefetch): conversions run one at a time
+    # for hours, a vendor session can last 30 minutes.
+    pdf_prefetch_enabled: bool = True
     # Separate enrichment worker (Helm: the -enricher deployment). When enabled,
     # the extraction worker leaves enrich/escalate runs to it and stops
     # describing images inline at the end of an extraction (a completed one
