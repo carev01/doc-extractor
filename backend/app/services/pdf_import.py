@@ -203,7 +203,15 @@ async def run_pdf_extraction(service, db, source, run, run_pk,
     source.status = SourceStatus.EXTRACTING
     await db.commit()
 
-    pdf_bytes, pdf_hash = await acquire_pdf(source, auth_cookies=(auth_state or {}).get("cookies"))
+    # A login-walled PDF may already be staged in the cache (pdf_prefetch): its
+    # session may be long gone by the time a conversion slot frees up.
+    staged = pdf_cache.load_pdf(run.pdf_hash) if run.pdf_hash else None
+    if staged is not None:
+        pdf_bytes, pdf_hash = staged, run.pdf_hash
+        logger.info("Converting the PDF staged at queue time (%d bytes)", len(staged))
+    else:
+        pdf_bytes, pdf_hash = await acquire_pdf(
+            source, auth_cookies=(auth_state or {}).get("cookies"))
 
     # Fast path: byte-identical to the last completed run → mark all unchanged.
     # Skipped for a forced run (trigger="force"), so a conversion/segmentation

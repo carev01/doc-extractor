@@ -361,6 +361,11 @@ def _lanes(role: str = "extraction") -> list[tuple]:
     if settings.worker_extraction_lanes >= 2:
         lanes.append(("extraction-side", lambda: run_one_extraction(side_lane=True), False))
     lanes.append(("export", run_one_export, False))
+    if settings.pdf_prefetch_enabled:
+        # Stages queued login-walled PDFs while their session is live; downloads
+        # only, so it never contends for the conversion slot.
+        from app.services.pdf_prefetch import prefetch_one
+        lanes.append(("pdf-prefetch", prefetch_one, False))
     return lanes
 
 

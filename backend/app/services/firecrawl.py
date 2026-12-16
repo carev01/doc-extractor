@@ -2932,9 +2932,11 @@ class FirecrawlService:
 
         # Authenticated source: resolve an auth state dict up front. If the
         # realm needs a human login or has no usable session, fail the run
-        # cleanly instead of proceeding and scraping a login page.
+        # cleanly instead of proceeding and scraping a login page. A PDF whose
+        # file was staged while the session was live (pdf_prefetch) needs none.
+        from app.services import pdf_prefetch
         auth_state: dict | None = None
-        if source.auth_realm_id is not None:
+        if source.auth_realm_id is not None and not pdf_prefetch.staged_pdf(source, run):
             realm = await db.get(AuthRealm, source.auth_realm_id)
             try:
                 if realm is None:
