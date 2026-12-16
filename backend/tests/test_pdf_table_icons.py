@@ -113,16 +113,47 @@ def test_a_picture_outside_any_table_is_left_where_it_is():
     assert f"![Image]({UI_A})" in md.splitlines()
 
 
-def test_a_table_that_cannot_be_matched_is_left_as_docling_wrote_it():
-    renamed = MATRIX_MD.replace("| Workload |", "| Source |")
+def test_a_table_whose_body_differs_is_left_as_docling_wrote_it():
+    renamed = MATRIX_MD.replace("| VMware |", "| KVM |")
     md, _ = _run(_doc([MATRIX], MATRIX_PICS, renamed), {CHECK: "check"})
     assert md == renamed
-    two_md = MATRIX_MD + "\n\n| a | b |\n|---|---|\n| 1 | 2 |"   # more tables than the JSON knows
-    md, _ = _run(_doc([MATRIX], MATRIX_PICS, two_md), {CHECK: "check"})
-    assert md == two_md
+
+
+def test_a_markdown_table_the_json_does_not_know_does_not_stop_the_others():
+    extra = "| a | b |\n|---|---|\n| 1 | 2 |"
+    md, _ = _run(_doc([MATRIX], MATRIX_PICS, extra + "\n\n" + MATRIX_MD + "\n\n" + extra),
+                 {CHECK: "check", CROSS: "cross"})
+    assert ["VMware", "✓", "✗"] in _rows(md)
+    assert md.count("| 1 | 2 |") == 2
+
+
+def test_a_json_table_with_no_markdown_block_does_not_stop_the_others():
+    # docling writes no markdown for a table with an empty grid (NetVault
+    # Administration Guide: 38 tables in the JSON, 37 in the markdown).
+    empty = table([], rows=0, cols=0, t=20, b=40)
+    md, _ = _run(_doc([empty, MATRIX], MATRIX_PICS, MATRIX_MD), {CHECK: "check", CROSS: "cross"})
+    assert ["Hyper-V", "✓", "✓"] in _rows(md)
+
+
+def test_a_flattened_two_row_header_keeps_doclings_header():
+    # Newer docling folds a multi-row header into one markdown header row.
+    two = table([cell(0, 0, "", 60, 105, h=4), cell(0, 1, "Scanner", 160, 105, h=4), cell(0, 2, "Scanner", 260, 105, h=4),
+                 cell(1, 0, "Workload", 60, 112, h=6), cell(1, 1, "YARA", 160, 112, h=6), cell(1, 2, "Sophos", 260, 112, h=6),
+                 cell(2, 0, "VMware", 60, 130), cell(3, 0, "Hyper-V", 60, 150)], rows=4, cols=3)
+    flat = MATRIX_MD.replace("| Workload | YARA | Sophos |", "| Workload | Scanner.YARA | Scanner.Sophos |")
+    md, _ = _run(_doc([two], MATRIX_PICS, flat), {CHECK: "check", CROSS: "cross"})
+    assert _rows(md) == [["Workload", "Scanner.YARA", "Scanner.Sophos"], ["VMware", "✓", "✗"], ["Hyper-V", "✓", "✓"]]
+    assert "![Image]" not in md
 
 
 def test_pictures_on_another_page_are_not_placed():
     other = [dict(p, prov=[dict(p["prov"][0], page_no=2)]) for p in MATRIX_PICS]
     md, _ = _run(_doc([MATRIX], other, MATRIX_MD), {CHECK: "check"})
     assert md == MATRIX_MD
+
+
+def test_removing_the_hoisted_icons_leaves_no_run_of_blank_lines():
+    spaced = MATRIX_MD.replace(f"![Image]({CHECK})\n![Image]({CROSS})", f"![Image]({CHECK})\n\n![Image]({CROSS})\n")
+    md, _ = _run(_doc([MATRIX], MATRIX_PICS, spaced), {CHECK: "check", CROSS: "cross"})
+    assert "\n\n\n" not in md
+    assert "Supported workloads:\n\n| Workload" in md

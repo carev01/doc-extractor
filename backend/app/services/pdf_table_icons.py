@@ -21,8 +21,15 @@ classified once by the vision model as check / cross / dash and written as ``✓
 the cell says what the icon meant. Anything else stays the image, now in its
 cell. Runs per docling batch, before page numbers are offset (pictures aren't
 offset, so pictures and tables must be matched on the batch's own numbering)
-and before images are content-addressed. A table whose markdown can't be
-matched to its JSON is left exactly as docling wrote it.
+and before images are content-addressed.
+
+Each JSON table is paired with its markdown block by its body rows, in order —
+never by position or header. docling writes no markdown for a table whose grid
+is empty (NetVault's Administration Guide: 38 tables, 37 blocks, so pairing by
+count skipped the whole batch), and newer docling folds a multi-row header into
+one markdown row. So the block's own header lines are kept, only its body is
+rebuilt, and a table whose body matches no block is left exactly as docling
+wrote it.
 """
 from __future__ import annotations
 
@@ -149,14 +156,46 @@ def _md_table_blocks(lines: list[str]) -> list[tuple[int, int]]:
     return blocks
 
 
+_PIPE = re.compile(r"(?<!\\)\|")
+_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _norm(text: str) -> str:
+    return " ".join((text or "").split())
+
+
 def _cells(line: str) -> list[str]:
-    return [" ".join(c.split()) for c in line.strip().strip("|").split("|")]
+    inner = line.strip()
+    inner = inner[1:] if inner.startswith("|") else inner
+    inner = inner[:-1] if inner.endswith("|") and not inner.endswith("\\|") else inner
+    return [_norm(c.replace("\\|", "|").replace("&#124;", "|")) for c in _PIPE.split(inner)]
 
 
-def _render(grid: list[list[str]]) -> list[str]:
-    def row(cells):
-        return "| " + " | ".join(c.replace("|", "\\|").replace("\n", " ") for c in cells) + " |"
-    return [row(grid[0]), "| " + " | ".join("---" for _ in grid[0]) + " |"] + [row(r) for r in grid[1:]]
+def _pair(tables: list[dict], blocks: list[tuple[int, int]], lines: list[str]):
+    """{table index: (block index, header rows)} — each table to the first
+    later block whose body rows are the grid's last rows, in document order."""
+    pairs: dict[int, tuple[int, int]] = {}
+    nxt = 0
+    for idx, table in enumerate(tables):
+        grid = _grid_texts(table)
+        if not grid or len(grid) < 2:
+            continue
+        want = [[_norm(c) for c in row] for row in grid]
+        for k in range(nxt, len(blocks)):
+            a, b = blocks[k]
+            if b - a < 3 or not _SEPARATOR.match(lines[a + 1]):
+                continue
+            body = [_cells(l) for l in lines[a + 2:b]]
+            n = len(body)
+            if n < len(grid) and body == want[-n:] and any(c for row in body for c in row):
+                pairs[idx] = (k, len(grid) - n)
+                nxt = k + 1
+                break
+    return pairs
+
+
+def _render_rows(rows: list[list[str]]) -> list[str]:
+    return ["| " + " | ".join(c.replace("|", "\\|").replace("\n", " ") for c in r) + " |" for r in rows]
 
 
 async def classify_status_icon(uri: str, client: httpx.AsyncClient | None = None) -> str | None:
@@ -209,23 +248,22 @@ async def reseat_table_icons(doc: dict, classify=None) -> dict:
 
     lines = md.split("\n")
     blocks = _md_table_blocks(lines)
-    if len(blocks) != len(tables):
-        logger.info("PDF table icons: %d markdown tables vs %d in JSON — left as is",
-                    len(blocks), len(tables))
-        return doc
+    pairs = _pair(tables, blocks, lines)
 
     glyph_of: dict[str, str | None] = {}
     rebuilt: dict[int, list[str]] = {}
     removals: Counter = Counter()
+    unpaired = 0
     for idx, table in enumerate(tables):
         placed = _place(table, pictures, page_h)
+        if not placed:
+            continue
+        if idx not in pairs:
+            unpaired += 1
+            continue
+        blk, head = pairs[idx]
         grid = _grid_texts(table)
-        if not placed or grid is None:
-            continue
-        a, b = blocks[idx]
-        if _cells(lines[a]) != [" ".join(c.split()) for c in grid[0]]:
-            logger.info("PDF table icons: table %d header doesn't match its markdown — skipped", idx)
-            continue
+        placed = [(r, c, p) for r, c, p in placed if r >= head]  # body cells only
         uris = [((p.get("image") or {}).get("uri") or "") for _, _, p in placed]
         repeated = {u for u, n in Counter(uris).items() if n >= 2 and u}
         for u in repeated:
@@ -247,27 +285,39 @@ async def reseat_table_icons(doc: dict, classify=None) -> dict:
         for (r, k), tokens in cells.items():
             if r < len(grid) and k < len(grid[r]):
                 grid[r][k] = " ".join([*tokens, grid[r][k]]).strip()
-        rebuilt[idx] = _render(grid)
+        a, _ = blocks[blk]
+        rebuilt[blk] = lines[a:a + 2] + _render_rows(grid[head:])
 
+    if unpaired:
+        logger.info("PDF table icons: %d table(s) with icons matched no markdown table — left as is",
+                    unpaired)
     if not rebuilt:
         return doc
     out: list[str] = []
     pos = 0
-    for idx, (a, b) in enumerate(blocks):
+    for k, (a, b) in enumerate(blocks):
         out.extend(lines[pos:a])
-        out.extend(rebuilt.get(idx, lines[a:b]))
+        out.extend(rebuilt.get(k, lines[a:b]))
         pos = b
     out.extend(lines[pos:])
     # Drop the copies docling put in front of the tables: one standalone line
     # per placed picture (in-table tokens are on table rows, never matched here).
+    # A blank line next to a dropped one is dropped too when the line before it
+    # is already blank, so no run of empty lines is left where the icons were.
     kept: list[str] = []
+    dropped = False
     for line in out:
         s = line.strip()
         if s.startswith("![Image](") and s.endswith(")"):
             uri = s[len("![Image]("):-1]
             if removals.get(uri, 0) > 0:
                 removals[uri] -= 1
+                dropped = True
                 continue
+        if not s and dropped and (not kept or not kept[-1].strip()):
+            continue
+        if s:
+            dropped = False
         kept.append(line)
     doc["md_content"] = "\n".join(kept)
     return doc
