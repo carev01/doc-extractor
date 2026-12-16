@@ -380,6 +380,81 @@ async def replace_pdf_file(
     return source
 
 
+@router.post("/html", response_model=SourceResponse, status_code=201)
+async def create_page_upload_source(
+    product_id: uuid.UUID = Form(...),
+    name: str = Form(...),
+    page_url: str = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    """Create a source from a page saved in the operator's browser — the ``.html``
+    or a ``.zip`` with its files folder. ``page_url`` is the page's real address,
+    used as the article's identity and link; it is never fetched (see
+    ``page_upload``). Queues a run straight away."""
+    from app.services import page_upload
+    from app.services.queue import enqueue_run
+
+    await authorize_product(db, principal, product_id, write=True)
+    if (await db.get(Product, product_id)) is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    name, page_url = name.strip(), page_url.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="name must not be blank")
+    if not page_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=422, detail="page_url must be the page's http(s) address")
+    data = await file.read()
+    try:
+        ext = page_upload.validate_upload(file.filename, data)
+    except page_upload.PageUploadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    source = DocumentationSource(
+        product_id=product_id, name=name, base_url=page_url, source_type="html",
+    )
+    db.add(source)
+    await db.flush()
+    page_upload.store_page(source.id, data, ext)
+    await db.commit()
+    await db.refresh(source)
+    await enqueue_run(db, source.id, trigger="upload")
+    await db.refresh(source)
+    return source
+
+
+@router.put("/{source_id}/html", response_model=SourceResponse)
+async def replace_uploaded_page(
+    source_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    """Replace an uploaded page with a newer save and queue a run; a changed body
+    becomes a new version, like any other update."""
+    from app.services import page_upload
+    from app.services.queue import ActiveRunExists, enqueue_run
+
+    await authorize_source(db, principal, source_id, write=True)
+    source = await db.get(DocumentationSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.source_type != "html":
+        raise HTTPException(status_code=409, detail="Not an uploaded-page source")
+    data = await file.read()
+    try:
+        ext = page_upload.validate_upload(file.filename, data)
+    except page_upload.PageUploadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    page_upload.store_page(source.id, data, ext)
+    try:
+        await enqueue_run(db, source_id, trigger="upload")
+    except ActiveRunExists:
+        pass  # the queued/running run will read the new file
+    source = await db.get(DocumentationSource, source_id)
+    await db.refresh(source)
+    return source
+
+
 @router.get("/{source_id}", response_model=SourceResponse)
 async def get_source(
     source_id: uuid.UUID,

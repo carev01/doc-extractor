@@ -154,6 +154,8 @@ async def claim_next_run(
             src.auth_realm_id.is_(None),
             src.source_type != "pdf",
         ),
+        # An uploaded page is built from its stored file — no network at all.
+        and_(ExtractionRun.kind.in_(("extract", "enrich")), src.source_type == "html"),
         # A public PDF is a plain download plus docling-serve: no Firecrawl, no
         # Browserless — unless its platform resolves a {rev} through a browser
         # (manual_page_pdf), so only an unprofiled or browser-free one qualifies.

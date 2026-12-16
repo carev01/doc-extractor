@@ -1141,6 +1141,7 @@ class FirecrawlService:
         image_user_agent: str | None = None,
         page_html: str | None = None,
         image_session: httpx.Cookies | None = None,
+        fetch_images: bool = True,
     ) -> str:
         """Store or skip a single article and atomically increment run counters.
 
@@ -1158,6 +1159,10 @@ class FirecrawlService:
         ``image_session`` is the anonymous session the raw_http path's page fetch
         established (the cookies its redirect chain set), for this article's
         images; same raw-only reasoning. Realm ``auth_cookies`` take precedence.
+
+        ``fetch_images=False`` leaves remote images as links instead of
+        downloading them (an uploaded page must never contact the vendor —
+        ``page_upload``); inline ``data:`` images are still stored.
 
         change_status is the Firecrawl changeTracking verdict ("same"|"new"|"changed"|
         "removed"). When "same", the DB write is skipped entirely — no hash needed.
@@ -1498,6 +1503,8 @@ class FirecrawlService:
                         ))
                         markdown_content = markdown_content.replace(src, served_url)
                     continue
+                if not fetch_images:
+                    continue
                 full_src = urljoin(url, src)
                 if not full_src.startswith(("http://", "https://")):
                     continue
@@ -1512,7 +1519,7 @@ class FirecrawlService:
                 [full_src for (_, _, _, full_src) in to_fetch], article_img_dir,
                 auth_cookies=auth_cookies, user_agent=image_user_agent,
                 page_session=image_session,
-            )
+            ) if to_fetch else []
 
             for (j, src, alt, full_src), local_filename in zip(to_fetch, filenames):
                 if local_filename:
@@ -2821,6 +2828,46 @@ class FirecrawlService:
         webhook_dispatcher.finish_run(run_id)
         return run
 
+    async def _run_uploaded_page(self, db, source_id, run_pk) -> ExtractionRun:
+        """Run an uploaded-page source (``page_upload``), terminalizing the run on
+        cancel or failure as the PDF branch does — a run left RUNNING would block
+        every later one through ``uq_active_run_per_source``."""
+        from app.services import page_upload
+
+        async def _reload():
+            run = (await db.execute(
+                select(ExtractionRun).where(ExtractionRun.id == run_pk))).scalar_one()
+            source = (await db.execute(
+                select(DocumentationSource).where(DocumentationSource.id == source_id)
+            )).scalar_one()
+            return run, source
+
+        run, source = await _reload()
+        try:
+            return await page_upload.run_html_upload_extraction(self, db, source, run, run_pk)
+        except RunControlSignal as sig:
+            await db.rollback()
+            run, source = await _reload()
+            run.control = None
+            if sig.action == "pause":
+                run.status, run.completed_at = RunStatus.PAUSED, None
+            else:
+                run.status, run.completed_at = RunStatus.CANCELLED, datetime.now(timezone.utc)
+            source.status, source.error_message = SourceStatus.PENDING, None
+            await db.commit()
+            return run
+        except Exception as exc:
+            logger.exception("Uploaded-page extraction failed for source %s", source_id)
+            await db.rollback()
+            run, source = await _reload()
+            run.status = RunStatus.FAILED
+            run.error_message = str(exc)[:4096]
+            run.completed_at = datetime.now(timezone.utc)
+            source.status = SourceStatus.FAILED
+            source.error_message = str(exc)[:4096]
+            await db.commit()
+            return run
+
     async def extract_source(
         self,
         db: AsyncSession,
@@ -2877,6 +2924,11 @@ class FirecrawlService:
         # (an extra, higher-id floor that doesn't lower the run's true minimum).
         await change_log.record_run_start(db, source_id=source_id, run_id=run_pk)
         await db.commit()
+
+        if source.source_type == "html":
+            # An uploaded page: built from the stored file, never fetched — so no
+            # realm, revision lookup or profile detection over the network.
+            return await self._run_uploaded_page(db, source_id, run_pk)
 
         # Authenticated source: resolve an auth state dict up front. If the
         # realm needs a human login or has no usable session, fail the run

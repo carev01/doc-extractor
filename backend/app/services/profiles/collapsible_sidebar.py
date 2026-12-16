@@ -137,6 +137,38 @@ def parse_collapsible_sidebar(html: str, root_url: str) -> list[TocEntry]:
     return out
 
 
+_LEGEND_RE = re.compile(r"^\s*[-\u2013\u2014:]?\s*(.+?)\.?\s*$")
+
+
+def _legend_icons_to_text(article) -> None:
+    """Replace legend-defined icons with the label the page's legend gives them.
+
+    A support matrix marks each cell with a check or cross ``<img alt="">`` and
+    says what each means once, in a legend line of the form ``<p><img> -
+    Supported</p>`` (Cohesity's Third-Party Software Support Matrix: 2,120
+    cells). Converted as is, every cell is an image link only its file name
+    explains. Only an icon the page itself defines is replaced, and only where
+    it has no alt text of its own; the legend line keeps its label.
+    """
+    labels: dict[str, str] = {}
+    for p in article.find_all("p"):
+        imgs = p.find_all("img")
+        if len(imgs) != 1 or imgs[0].get("alt") or not imgs[0].get("src"):
+            continue
+        text = p.get_text(" ", strip=True)
+        m = _LEGEND_RE.match(text)
+        if m and text and len(m.group(1)) <= 40:
+            labels[imgs[0]["src"]] = m.group(1)
+            imgs[0].decompose()
+            p.string = m.group(1)
+    if not labels:
+        return
+    for img in article.find_all("img"):
+        label = labels.get(img.get("src"))
+        if label and not img.get("alt"):
+            img.replace_with(label)
+
+
 class CollapsibleSidebarProfile:
     name = "collapsible_sidebar"
     # Content comes from a direct GET, not a render. The article body is fully
@@ -252,6 +284,16 @@ class CollapsibleSidebarProfile:
         article = soup.select_one("article")
         if article is None:
             return None
+        # Topics authored in MadCap Flare carry drop-down sections whose body is
+        # in the page and only hidden by CSS; the toggle is an ``<a href="#">``
+        # that would convert to a bare "[title](#)" link. Make it the section's
+        # heading so each collapsed part keeps its title.
+        for hotspot in article.select("a.MCDropDownHotSpot"):
+            head = hotspot.find_parent(class_="MCDropDownHead") or hotspot
+            heading = soup.new_tag("h3")
+            heading.string = " ".join(hotspot.get_text(" ", strip=True).split())
+            head.replace_with(heading)
+        _legend_icons_to_text(article)
         for img in article.find_all("img"):
             src = img.get("src")
             if src:
