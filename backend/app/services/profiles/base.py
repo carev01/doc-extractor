@@ -57,6 +57,15 @@ class ExtractionProfile(Protocol):
     #     handed the source by ``call_resolve_revision``."""
 
 
+class NotPublished(Exception):
+    """A ``resolve_revision`` hook's *definitive* "this publication is not in that
+    release" — the release exists and lists other publications, just not this
+    one. Distinct from returning None, which means the lookup could not tell
+    (fetch failed, unknown release) and must stay a blocker at bump time: a held
+    source is left on its old release, so holding one on a transient failure
+    would silently stop it following the product."""
+
+
 async def call_resolve_revision(resolver, template, version, scraper, source):
     """Call a profile's ``resolve_revision``, passing *source* only to a resolver
     that declares it — so the URL-only resolvers (Cohesity's) keep their shape."""

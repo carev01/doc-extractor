@@ -32,7 +32,9 @@ from app.schemas.product import (
 from app.services import change_log
 from app.services.queue import ActiveRunExists, enqueue_run
 from app.services.profiles import registry as profile_registry
-from app.services.profiles.base import call_resolve_revision
+from app.services.version_hold import (
+    NOT_PUBLISHED, PUBLISHED, check_published, working_version,
+)
 from app.services.versioning import (
     REVISION_PLACEHOLDER,
     derive_topic_key,
@@ -231,6 +233,9 @@ async def _plan_bump(
     and the next run re-resolves it. It is surfaced so a bump isn't committed
     blind, because the bump is what overwrites ``previous_version``.
 
+    ``held`` is a source the vendor did not publish in the new release (see
+    ``version_hold``): it keeps its URL and stays on the release it is at.
+
     Plans against the template the *run* would use, not the one on disk. A source
     still carrying a version-only template gets upgraded at run start, so
     planning against the stored one would report a pure substitution — a green
@@ -248,11 +253,11 @@ async def _plan_bump(
     async def _plan_one(s) -> dict:
         template = s.url_template or ""
         profile = profile_registry.get(s.platform or "")
+        # The release this source is at now: a source held back by an earlier
+        # bump is still on that one, not on the product's current version.
+        current = working_version(s, current_version) or _version_in(s.base_url, template)
         # What the run will actually use (see docstring).
-        upgraded = upgrade_template(
-            template, s.base_url, current_version or _version_in(s.base_url, template),
-            profile,
-        )
+        upgraded = upgrade_template(template, s.base_url, current, profile)
         entry = {
             "source_id": str(s.id),
             "name": s.name,
@@ -262,42 +267,43 @@ async def _plan_bump(
             "revision": None,
             "status": "ok",
             "detail": None,
+            "held_version": None,
         }
         if upgraded:
             template = upgraded
+
+        avail = await check_published(
+            s, template, version, profile, Scraper(firecrawl_service)
+        )
+        if avail.status == NOT_PUBLISHED:
+            # The vendor skipped this guide in the new release: it stays where it
+            # is, on the release it was last published in.
+            entry["status"] = "held"
+            entry["held_version"] = current
+            entry["detail"] = avail.detail
+            entry["resolved_url"] = s.base_url
+            return entry
         if REVISION_PLACEHOLDER not in template:
-            entry["resolved_url"] = resolve_template(template, version)
+            # A {version}-only template is a substitution whatever the probe said;
+            # only a definite 404 holds it.
+            entry["resolved_url"] = avail.url or resolve_template(template, version)
             return entry
 
-        resolver = getattr(profile, "resolve_revision", None) if profile else None
-        revision = None
-        if resolver is not None:
-            try:
-                revision = await call_resolve_revision(
-                    resolver, template, version, Scraper(firecrawl_service), s
-                )
-            except Exception as exc:
-                entry["detail"] = str(exc)
-
-        if revision:
+        if avail.status == PUBLISHED:
             entry["status"] = "resolved"
-            entry["revision"] = revision
-        else:
-            entry["status"] = "unresolved"
-            # Carry the release token the source is on now, so base_url stays a
-            # well-formed URL instead of one with a literal "{rev}" in it. Read
-            # at the version base_url currently carries, which is the OLD one.
-            # The product's current version reads it directly; reading the
-            # version back off base_url only works when {version} itself comes
-            # first (Dell's PDFs lead with {version_dashed}).
-            revision = extract_revision(
-                s.base_url, template,
-                current_version or _version_in(s.base_url, template),
-            )
-            entry["detail"] = entry["detail"] or (
-                f"No {REVISION_PLACEHOLDER} found for {version}"
-                + ("" if profile else " (source has no platform profile)")
-            )
+            entry["revision"] = avail.revision
+            entry["resolved_url"] = avail.url
+            return entry
+
+        entry["status"] = "unresolved"
+        entry["detail"] = avail.detail
+        # Carry the release token the source is on now, so base_url stays a
+        # well-formed URL instead of one with a literal "{rev}" in it. Read at
+        # the version base_url currently carries, which is the OLD one. The
+        # source's working version reads it directly; reading the version back
+        # off base_url only works when {version} itself comes first (Dell's PDFs
+        # lead with {version_dashed}).
+        revision = extract_revision(s.base_url, template, current)
         # Never emit a half-resolved URL: with no token at all (base_url doesn't
         # match its own template — a misconfiguration) an empty substitution
         # would yield a plausible-looking but malformed URL, so leave the source
@@ -373,23 +379,36 @@ async def bump_version(
     by_id = {e["source_id"]: e for e in plan}
     product.previous_version = product.version
     product.version = body.version
+    moved = []
     for s in templated:
         entry = by_id[str(s.id)]
         # Persist the upgrade the plan resolved against, so the stored template
         # matches the URL just written and the next preview doesn't re-derive it.
         if entry["template_upgraded"]:
             s.url_template = entry["url_template"]
+        if entry["status"] == "held":
+            # Not in this release: stays on the one it is at, URL untouched, and
+            # nothing to re-extract. Its runs check the product's version again.
+            s.held_version = entry["held_version"]
+            continue
+        s.held_version = None
         s.base_url = entry["resolved_url"]
+        moved.append(s)
     await db.commit()
 
+    # Read before enqueueing: a source with an active run makes enqueue_run roll
+    # back, which expires every loaded instance — reading product.version or a
+    # source's id afterwards would be an implicit (async-illegal) reload.
+    new_version = product.version
+    moved_ids = [s.id for s in moved]
     run_ids = []
-    for s in templated:
+    for sid in moved_ids:
         try:
-            run = await enqueue_run(db, s.id, trigger="version-bump")
+            run = await enqueue_run(db, sid, trigger="version-bump")
             run_ids.append(str(run.id))
         except ActiveRunExists:
             continue
-    return {"version": product.version, "runs": run_ids, "sources": plan}
+    return {"version": new_version, "runs": run_ids, "sources": plan}
 
 
 @router.post("/{product_id}/versions/preview")

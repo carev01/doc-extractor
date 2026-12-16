@@ -41,7 +41,7 @@ from app.services.blockpage import is_auth_wall, is_block_page
 from app.services.notify import notify
 from app.services import change_log, page_dates
 from app.services import image_describe
-from app.services import webhook_dispatcher
+from app.services import version_hold, webhook_dispatcher
 from app.services.profiles import registry as profile_registry
 from app.services.profiles.base import TocEntry as ProfileTocEntry
 from app.services.profiles.base import call_build_toc, call_resolve_revision
@@ -2904,21 +2904,29 @@ class FirecrawlService:
             # serves the previous release's PDF — so look it up before acquiring.
             # Best-effort, as on the web path: a failed lookup keeps base_url.
             pdf_profile = profile_registry.get(source.platform or "")
+            pdf_version = None
+            if source.url_template:
+                # A PDF held on an older release (version_hold) moves forward
+                # here once the vendor publishes it for the product's version.
+                pdf_version = await version_hold.catch_up(
+                    db, source,
+                    (
+                        await db.execute(
+                            select(Product.version).where(Product.id == source.product_id)
+                        )
+                    ).scalar_one_or_none(),
+                    pdf_profile,
+                    Scraper(self, auth_cookies=(auth_state or {}).get("cookies")),
+                )
             if (
                 pdf_profile is not None
-                and source.url_template
+                and pdf_version
                 and REVISION_PLACEHOLDER in source.url_template
             ):
-                pdf_version = (
-                    await db.execute(
-                        select(Product.version).where(Product.id == source.product_id)
-                    )
-                ).scalar_one_or_none()
-                if pdf_version:
-                    await self._refresh_revision_token(
-                        db, source, pdf_profile, pdf_version,
-                        auth_cookies=(auth_state or {}).get("cookies"),
-                    )
+                await self._refresh_revision_token(
+                    db, source, pdf_profile, pdf_version,
+                    auth_cookies=(auth_state or {}).get("cookies"),
+                )
             try:
                 return await pdf_import.run_pdf_extraction(
                     self, db, source, run, run_pk, auth_state=auth_state
@@ -2993,12 +3001,24 @@ class FirecrawlService:
             content_cfg = profile.content_config()
             self._content_config_by_source[source_id] = content_cfg
 
-            # Load the product version so we can tag the run and derive topic_keys.
-            product_version = (
-                await db.execute(
-                    select(Product.version).where(Product.id == source.product_id)
-                )
-            ).scalar_one_or_none()
+            # The version this source is at — the product's, unless an earlier bump
+            # held it on a release the vendor last published it in; a held source
+            # moves forward here once the vendor publishes it (version_hold). Tags
+            # the run and derives topic_keys, so a held source keys its articles
+            # at the release its URLs are actually at.
+            product_version = await version_hold.catch_up(
+                db, source,
+                (
+                    await db.execute(
+                        select(Product.version).where(Product.id == source.product_id)
+                    )
+                ).scalar_one_or_none(),
+                profile,
+                Scraper(
+                    self, auth_cookies=auth_cookies,
+                    user_agent=getattr(profile, "raw_user_agent", None),
+                ),
+            )
             run.version = product_version
 
             # Auto-detect the url_template during the run when it's missing but the

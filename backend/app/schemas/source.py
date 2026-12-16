@@ -36,6 +36,9 @@ class SourceResponse(BaseModel):
     name: str
     base_url: str
     url_template: str | None
+    # Set when the source stays on an older release than its product's (the
+    # vendor did not publish it in the current one).
+    held_version: str | None = None
     status: SourceStatus
     platform: str | None
     last_extracted_at: datetime | None

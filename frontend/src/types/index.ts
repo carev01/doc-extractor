@@ -46,6 +46,10 @@ export interface Product {
  *                CURRENT release's token so it stays a well-formed URL, and the
  *                next run will try again. Shown, not hidden, because bumping is
  *                what overwrites previous_version.
+ *   held       — the vendor did not publish this source in the new release (it
+ *                lists other guides, or the URL 404s): it stays on
+ *                `held_version` with its URL unchanged, and each run checks
+ *                whether it has been published since.
  */
 export interface BumpPlanEntry {
   source_id: string;
@@ -58,8 +62,9 @@ export interface BumpPlanEntry {
    *  actually be used, not the stale one on disk. */
   template_upgraded: boolean;
   revision: string | null;
-  status: "ok" | "resolved" | "unresolved";
+  status: "ok" | "resolved" | "unresolved" | "held";
   detail: string | null;
+  held_version: string | null;
 }
 
 export interface BumpPlan {
@@ -84,6 +89,9 @@ export interface DocumentationSource {
   status: SourceStatus;
   platform?: string | null;
   url_template: string | null;
+  /** Set when the vendor did not publish this source in the product's current
+   *  release: it stays on this older one until a run finds it published. */
+  held_version?: string | null;
   source_type: string;
   last_extracted_at: string | null;
   error_message: string | null;

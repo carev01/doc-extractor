@@ -15,6 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import asyncio
 
+import pytest
+
 from app.services.profiles.collapsible_sidebar import PROFILE
 from app.services.versioning import (
     REVISION_PLACEHOLDER,
@@ -192,12 +194,26 @@ def test_resolve_revision_returns_none_when_the_fetch_fails():
     assert asyncio.run(PROFILE.resolve_revision(TMPL, "11.2.0.1", Dead())) is None
 
 
-def test_resolve_revision_returns_none_when_the_publication_is_absent():
-    class Empty:
+def test_a_release_that_lists_other_publications_but_not_this_one_says_so():
+    # NetBackup 11.2.0.1's landing listed 33 guides and no Kubernetes guide: the
+    # vendor skipped it in that release, which is a definite answer, not a miss.
+    from app.services.profiles.base import NotPublished
+
+    class Others:
         async def get_raw(self, url):
             return '<a href="/docs/netbackup/11.2.0.1/999-111-0/v1-111">other</a>'
 
-    assert asyncio.run(PROFILE.resolve_revision(TMPL, "11.2.0.1", Empty())) is None
+    with pytest.raises(NotPublished):
+        asyncio.run(PROFILE.resolve_revision(TMPL, "11.2.0.1", Others()))
+
+
+def test_an_unknown_release_is_not_a_definite_answer():
+    # An unknown version serves the zDocs error shell, listing no publication.
+    class ErrorShell:
+        async def get_raw(self, url):
+            return '<html><script>ERROR_FALLBACK;404</script></html>'
+
+    assert asyncio.run(PROFILE.resolve_revision(TMPL, "99.9", ErrorShell())) is None
 
 
 # ── Upgrading a template written before {rev} existed ────────────────────────

@@ -14,12 +14,14 @@ const STATUS_LABEL: Record<BumpPlanEntry["status"], string> = {
   ok: "ready",
   resolved: "resolved",
   unresolved: "not found",
+  held: "stays",
 };
 
 const STATUS_CLASS: Record<BumpPlanEntry["status"], string> = {
   ok: "is-ok",
   resolved: "is-ok",
   unresolved: "is-warn",
+  held: "is-muted",
 };
 
 /** The dry-run we hold, tagged with the version it describes. `entries: null`
@@ -145,6 +147,12 @@ export default function BumpVersionModal({ product, sources, onClose, onBumped }
                         Vendor build <code>{entry.revision}</code> for {v}
                         {entry.template_upgraded &&
                           " — template upgraded to track it automatically"}
+                      </div>
+                    )}
+                    {entry.status === "held" && (
+                      <div className="bump-plan-note">
+                        Not published for {v} — stays on {entry.held_version} and
+                        is not re-extracted. Each run checks whether {v} has it yet.
                       </div>
                     )}
                     {entry.status === "unresolved" && (

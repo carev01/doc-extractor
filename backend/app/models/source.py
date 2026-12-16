@@ -40,6 +40,10 @@ class DocumentationSource(Base):
     )
     # Base URL with a literal "{version}" placeholder. NULL = non-versioned source.
     url_template: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    # The release this source stays on because the vendor did not publish it for
+    # the product's current version (a minor release often re-publishes only
+    # some guides). NULL = follows the product. See app/services/version_hold.py.
+    held_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[SourceStatus] = mapped_column(
         SAEnum(SourceStatus), default=SourceStatus.PENDING, nullable=False
     )
