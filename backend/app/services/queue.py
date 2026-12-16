@@ -91,9 +91,12 @@ async def claim_next_run(
     lane never doubles the request rate on one vendor's site. ``side_lane``
     restricts the claim to what may run beside the main lane: extract/enrich runs
     of a browser-free platform (no Firecrawl/Browserless — see
-    ``registry.browser_free_platforms``), without a login realm (logins go through
-    Browserless) and not a PDF (docling's memory). The worker serializes claims
-    across its lanes, which is what makes the vendor check race-free.
+    ``registry.browser_free_platforms``) without a login realm (logins go through
+    Browserless), and extract runs of a public PDF with no browser-resolved
+    platform. No lane starts a PDF conversion while another one is RUNNING (it
+    is the worker's memory peak), so PDFs run beside web work but never beside
+    each other. The worker serializes claims across its lanes, which is what
+    makes the vendor and PDF checks race-free.
 
     ``enrichment`` is the enrichment worker's claim: enrich/escalate runs only,
     with no vendor rule (they never contact the vendor, so they neither count as
@@ -127,11 +130,39 @@ async def claim_next_run(
         if settings.enrichment_worker_enabled:
             query = query.where(ExtractionRun.kind.notin_(IMAGE_RUN_KINDS))
     from app.services.profiles.registry import browser_free_platforms
-    side_eligible = and_(
-        ExtractionRun.kind.in_(("extract", "enrich")),
-        src.platform.in_(browser_free_platforms()),
-        src.auth_realm_id.is_(None),
-        src.source_type != "pdf",
+    # A PDF conversion (docling result handling, page splitting, images) is the
+    # worker's memory peak, so at most one runs at a time across the lanes —
+    # but it may run on either lane. Escalate runs re-convert pages too; they
+    # reach the extraction lanes only when there is no enrichment worker.
+    pdf_kinds = ("extract",) if settings.enrichment_worker_enabled else ("extract", "escalate")
+    pdf_run = aliased(ExtractionRun)
+    pdf_src = aliased(DocumentationSource)
+    pdf_busy = (
+        select(pdf_run.id)
+        .join(pdf_src, pdf_src.id == pdf_run.source_id)
+        .where(pdf_run.status == RunStatus.RUNNING, pdf_src.source_type == "pdf",
+               pdf_run.kind.in_(pdf_kinds))
+        .exists()
+    )
+    is_pdf_conversion = and_(src.source_type == "pdf", ExtractionRun.kind.in_(pdf_kinds))
+    if not enrichment:
+        query = query.where(~and_(is_pdf_conversion, pdf_busy))
+    side_eligible = or_(
+        and_(
+            ExtractionRun.kind.in_(("extract", "enrich")),
+            src.platform.in_(browser_free_platforms()),
+            src.auth_realm_id.is_(None),
+            src.source_type != "pdf",
+        ),
+        # A public PDF is a plain download plus docling-serve: no Firecrawl, no
+        # Browserless — unless its platform resolves a {rev} through a browser
+        # (manual_page_pdf), so only an unprofiled or browser-free one qualifies.
+        and_(
+            ExtractionRun.kind == "extract",
+            src.source_type == "pdf",
+            or_(src.platform.is_(None), src.platform.in_(browser_free_platforms())),
+            src.auth_realm_id.is_(None),
+        ),
     )
     fifo = func.coalesce(ExtractionRun.next_attempt_at, ExtractionRun.created_at)
     if side_lane:

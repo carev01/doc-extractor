@@ -4,8 +4,9 @@ The worker ran one extraction at a time, so a slow-paced source (Arctera's 429
 limit, 12 s a page) or a big one (Veeam, ~7 h a firing) held every other source.
 A side lane runs beside the main one, but only for sources whose profile is
 browser-free (plain HTTP for TOC and content), with no login realm (logins go
-through Browserless) and no PDF (docling memory). No two runs of one vendor ever
-run at once, so a vendor never sees a doubled request rate.
+through Browserless), plus public PDFs — but never two PDF conversions at once
+(docling memory). No two runs of one vendor ever run at once, so a vendor never
+sees a doubled request rate.
 """
 import asyncio
 import logging
@@ -96,7 +97,8 @@ async def test_side_lane_skips_ahead_to_a_browser_free_source(sessions):
 
 @pytest.mark.parametrize("kw,kind", [
     ({"realm": True}, "extract"),                 # logins go through Browserless
-    ({"source_type": "pdf"}, "extract"),          # docling memory
+    ({"source_type": "pdf", "realm": True}, "extract"),  # login-walled PDF
+    ({"source_type": "pdf", "platform": "manual_page_pdf"}, "extract"),  # {rev} via Browserless
     ({"platform": None}, "extract"),              # unknown → detection renders the root
     ({"platform": "mkdocs"}, "extract"),          # not browser-free
     ({}, "escalate"),                             # docling VLM pipeline
@@ -221,3 +223,60 @@ async def test_with_one_lane_the_queue_stays_first_come_first_served(sessions, m
         await _queue(db, await _source(db, "Cohesity", platform=None))
     async with sessions() as db:
         assert (await claim_next_run(db, "w")).id == arctera
+
+
+# ── PDFs on the side lane, one conversion at a time ──────────────────────────
+# Quest's and HYCU's PDF sources waited hours behind a 32-guide Cohesity bump
+# (browser TOC, main lane only) while the side lane idled: PDFs were barred from
+# it outright. A public PDF needs no browser, so it may run on either lane; only
+# two conversions at once are ruled out, being the worker's memory peak.
+
+async def test_side_lane_takes_a_public_pdf_while_the_main_lane_renders(sessions):
+    async with sessions() as db:
+        await _queue(db, await _source(db, "Cohesity", platform="collapsible_sidebar"),
+                     status=RunStatus.RUNNING)
+        await _queue(db, await _source(db, "Cohesity", platform="collapsible_sidebar"))
+        pdf = await _queue(db, await _source(db, "Quest", platform=None, source_type="pdf"))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w", side_lane=True)).id == pdf
+
+
+@pytest.mark.parametrize("side_lane", [False, True])
+async def test_no_lane_starts_a_second_pdf_conversion(sessions, side_lane):
+    async with sessions() as db:
+        await _queue(db, await _source(db, "HYCU", platform=None, source_type="pdf"),
+                     status=RunStatus.RUNNING)
+        await _queue(db, await _source(db, "Quest", platform=None, source_type="pdf"))
+    async with sessions() as db:
+        assert await claim_next_run(db, "w", side_lane=side_lane) is None
+
+
+async def test_the_main_lane_skips_a_pdf_for_other_work_while_one_converts(sessions):
+    async with sessions() as db:
+        await _queue(db, await _source(db, "HYCU", platform=None, source_type="pdf"),
+                     status=RunStatus.RUNNING)
+        await _queue(db, await _source(db, "Quest", platform=None, source_type="pdf"))
+        web = await _queue(db, await _source(db, "Cohesity", platform="collapsible_sidebar"))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w")).id == web
+
+
+async def test_a_running_image_run_on_a_pdf_does_not_block_conversions(sessions, monkeypatch):
+    # With an enrichment worker, escalate runs live in another pod: they don't
+    # share this worker's memory and must not hold its PDFs back.
+    monkeypatch.setattr(settings, "enrichment_worker_enabled", True)
+    async with sessions() as db:
+        await _queue(db, await _source(db, "HYCU", platform=None, source_type="pdf"),
+                     kind="escalate", status=RunStatus.RUNNING)
+        pdf = await _queue(db, await _source(db, "Quest", platform=None, source_type="pdf"))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w", side_lane=True)).id == pdf
+
+
+async def test_the_main_lane_leaves_a_public_pdf_to_the_side_lane(sessions):
+    # The PDF is older, but the main lane takes the browser work only it can do.
+    async with sessions() as db:
+        await _queue(db, await _source(db, "Quest", platform=None, source_type="pdf"))
+        cohesity = await _queue(db, await _source(db, "Cohesity", platform="collapsible_sidebar"))
+    async with sessions() as db:
+        assert (await claim_next_run(db, "w")).id == cohesity
