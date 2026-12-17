@@ -23,6 +23,17 @@ cell. Runs per docling batch, before page numbers are offset (pictures aren't
 offset, so pictures and tables must be matched on the batch's own numbering)
 and before images are content-addressed.
 
+Some PDFs draw their icons as vector shapes rather than images (Cohesity's
+Data Security guide: every check and cross is a small filled path, and the page
+has no raster image at all). docling turns only some of those into pictures, so
+given the PDF docling converted, each paired table's body cells are also read
+for small drawn shapes: paths that touch are one icon, and icons drawn with the
+same paths, colours and size are one shape, rendered once and classified like a
+repeated picture. A drawn shape is written only as a status mark — a bullet or
+decoration is not turned into an image — and a picture docling made of a drawn
+icon is classified by the shape under it, because each such picture's bytes
+differ (Data Security pp.57-63: 60 classifier calls became 2).
+
 Each JSON table is paired with its markdown block by its body rows, in order —
 never by position or header. docling writes no markdown for a table whose grid
 is empty (NetVault's Administration Guide: 38 tables, 37 blocks, so pairing by
@@ -33,12 +44,14 @@ wrote it.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import re
 from collections import Counter
 
+import fitz
 import httpx
 
 from app.core.config import settings
@@ -97,15 +110,15 @@ def _grid_texts(table: dict) -> list[list[str]] | None:
     return out
 
 
-def _place(table: dict, pictures: list[dict], page_h: dict[int, float]):
-    """[(row, col, picture)] for the pictures sitting inside this table."""
+def _layout(table: dict, page_h: dict[int, float]):
+    """(page, table box, row bands, column bands) — TOPLEFT points — or None."""
     prov = (table.get("prov") or [None])[0]
     if not prov:
-        return []
+        return None
     page = prov.get("page_no")
     tbox = _box(prov.get("bbox") or {}, page_h.get(page))
     if tbox is None:
-        return []
+        return None
     rows: dict[int, tuple[float, float]] = {}
     cols: dict[int, tuple[float, float]] = {}
     for c in (table.get("data") or {}).get("table_cells") or []:
@@ -121,9 +134,22 @@ def _place(table: dict, pictures: list[dict], page_h: dict[int, float]):
             a, b = cols.get(k, (cb[0], cb[2]))
             cols[k] = (min(a, cb[0]), max(b, cb[2]))
     if not rows or not cols:
-        return []
-    row_bands = _bands(rows, tbox[1], tbox[3], len(rows))
-    col_bands = _bands(cols, tbox[0], tbox[2], len(cols))
+        return None
+    return page, tbox, _bands(rows, tbox[1], tbox[3], len(rows)), _bands(cols, tbox[0], tbox[2], len(cols))
+
+
+def _cell_at(layout, cx: float, cy: float) -> tuple[int, int] | None:
+    _, tbox, row_bands, col_bands = layout
+    if not (tbox[0] <= cx <= tbox[2] and tbox[1] <= cy <= tbox[3]):
+        return None
+    r = next((i for i, (a, b) in row_bands.items() if a <= cy <= b), None)
+    k = next((i for i, (a, b) in col_bands.items() if a <= cx <= b), None)
+    return None if r is None or k is None else (r, k)
+
+
+def _place(layout, pictures: list[dict], page_h: dict[int, float]):
+    """[(row, col, picture)] for the pictures sitting inside this table."""
+    page = layout[0]
     placed = []
     for pic in pictures:
         pp = (pic.get("prov") or [None])[0]
@@ -132,14 +158,89 @@ def _place(table: dict, pictures: list[dict], page_h: dict[int, float]):
         pb = _box(pp.get("bbox") or {}, page_h.get(page))
         if pb is None:
             continue
-        cx, cy = (pb[0] + pb[2]) / 2, (pb[1] + pb[3]) / 2
-        if not (tbox[0] <= cx <= tbox[2] and tbox[1] <= cy <= tbox[3]):
-            continue
-        r = next((i for i, (a, b) in row_bands.items() if a <= cy <= b), None)
-        k = next((i for i, (a, b) in col_bands.items() if a <= cx <= b), None)
-        if r is not None and k is not None:
-            placed.append((r, k, pic))
+        at = _cell_at(layout, (pb[0] + pb[2]) / 2, (pb[1] + pb[3]) / 2)
+        if at is not None:
+            placed.append((*at, pic))
     return placed
+
+
+# A vector icon is a cluster of small paths: anything larger is a border, a rule
+# or a cell's shading; anything thinner is a hairline.
+_ICON_MAX = 24.0
+_ICON_MIN = 2.5
+
+
+def _clusters(rects: list) -> list[list[int]]:
+    """Indices of rects grouped by overlap (touching counts): one group per icon."""
+    parent = list(range(len(rects)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    grown = [fitz.Rect(r) + (-1, -1, 1, 1) for r in rects]
+    for i in range(len(rects)):
+        for j in range(i + 1, len(rects)):
+            if grown[i].intersects(grown[j]):
+                parent[find(i)] = find(j)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(rects)):
+        groups.setdefault(find(i), []).append(i)
+    return list(groups.values())
+
+
+def _shape_key(drawings: list[dict], box) -> tuple:
+    """Same key = same icon drawn again: size, then each path's colours and ops."""
+    def rgb(c):
+        return tuple(round(v, 2) for v in c) if c else ()
+    paths = sorted((rgb(d.get("fill")), rgb(d.get("color")),
+                    "".join(str(it[0]) for it in d.get("items") or []),
+                    round(d["rect"].width), round(d["rect"].height)) for d in drawings)
+    return (round(box.width), round(box.height), tuple(paths))
+
+
+def _vector_icons(pdf_bytes: bytes, tables: dict[int, tuple]):
+    """{table index: [(row, col, shape key)]} for the small vector shapes drawn
+    inside each table's body cells, and one PNG rendering per shape key."""
+    found: dict[int, list[tuple[int, int, tuple]]] = {}
+    renders: dict[tuple, bytes] = {}
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        drawings_of: dict[int, list[dict]] = {}
+        for idx, (layout, head) in tables.items():
+            page_no = layout[0]
+            if not isinstance(page_no, int) or not 1 <= page_no <= doc.page_count:
+                continue
+            page = doc[page_no - 1]
+            if page_no not in drawings_of:
+                drawings_of[page_no] = [
+                    d for d in page.get_drawings()
+                    if d["rect"].width <= _ICON_MAX and d["rect"].height <= _ICON_MAX
+                    and max(d["rect"].width, d["rect"].height) >= _ICON_MIN]
+            tbox = layout[1]
+            inside = [d for d in drawings_of[page_no]
+                      if tbox[0] <= (d["rect"].x0 + d["rect"].x1) / 2 <= tbox[2]
+                      and tbox[1] <= (d["rect"].y0 + d["rect"].y1) / 2 <= tbox[3]]
+            for group in _clusters([d["rect"] for d in inside]):
+                paths = [inside[i] for i in group]
+                box = fitz.Rect(paths[0]["rect"])
+                for d in paths[1:]:
+                    box |= d["rect"]
+                if box.width > _ICON_MAX or box.height > _ICON_MAX:
+                    continue
+                at = _cell_at(layout, (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
+                if at is None or at[0] < head:
+                    continue
+                key = _shape_key(paths, box)
+                found.setdefault(idx, []).append((*at, key))
+                if key not in renders:
+                    clip = box + (-2, -2, 2, 2)
+                    renders[key] = page.get_pixmap(matrix=fitz.Matrix(6, 6), clip=clip).tobytes("png")
+    finally:
+        doc.close()
+    return found, renders
 
 
 def _md_table_blocks(lines: list[str]) -> list[tuple[int, int]]:
@@ -230,14 +331,16 @@ async def classify_status_icon(uri: str, client: httpx.AsyncClient | None = None
             await c.aclose()
 
 
-async def reseat_table_icons(doc: dict, classify=None) -> dict:
+async def reseat_table_icons(doc: dict, classify=None, pdf_bytes: bytes | None = None) -> dict:
     """Rewrite ``doc["md_content"]`` so table icons sit in their cells (see module
-    docstring). Returns ``doc``; any table it can't match is left untouched."""
+    docstring). ``pdf_bytes`` (the PDF docling converted, same page numbering)
+    lets icons drawn as vector shapes be read too. Returns ``doc``; any table it
+    can't match is left untouched."""
     classify = classify or classify_status_icon
     jc = doc.get("json_content") or {}
     tables, pictures = jc.get("tables") or [], jc.get("pictures") or []
     md = doc.get("md_content") or ""
-    if not tables or not pictures or not md:
+    if not tables or not md or not (pictures or pdf_bytes):
         return doc
     page_h = {}
     for k, v in (jc.get("pages") or {}).items():
@@ -249,39 +352,70 @@ async def reseat_table_icons(doc: dict, classify=None) -> dict:
     lines = md.split("\n")
     blocks = _md_table_blocks(lines)
     pairs = _pair(tables, blocks, lines)
+    layouts = {idx: _layout(t, page_h) for idx, t in enumerate(tables)}
 
-    glyph_of: dict[str, str | None] = {}
+    vectors: dict[int, list] = {}
+    renders: dict[tuple, bytes] = {}
+    if pdf_bytes:
+        want = {idx: (layouts[idx], head) for idx, (_, head) in pairs.items() if layouts[idx]}
+        if want:
+            try:
+                vectors, renders = await asyncio.to_thread(_vector_icons, pdf_bytes, want)
+            except Exception as exc:  # noqa: BLE001 — pictures are still reseated
+                logger.info("PDF table icons: vector shapes unreadable: %s", exc)
+
+    glyph_of: dict = {}
+
+    async def ask(key) -> str | None:
+        if key not in glyph_of:
+            uri = key if isinstance(key, str) else (
+                "data:image/png;base64," + base64.b64encode(renders[key[1]]).decode())
+            answer = await classify(uri)
+            glyph_of[key] = answer if answer in GLYPHS else None
+        return glyph_of[key]
+
     rebuilt: dict[int, list[str]] = {}
     removals: Counter = Counter()
     unpaired = 0
     for idx, table in enumerate(tables):
-        placed = _place(table, pictures, page_h)
-        if not placed:
-            continue
+        layout = layouts[idx]
+        placed = _place(layout, pictures, page_h) if layout else []
         if idx not in pairs:
-            unpaired += 1
+            unpaired += bool(placed)
             continue
         blk, head = pairs[idx]
-        grid = _grid_texts(table)
         placed = [(r, c, p) for r, c, p in placed if r >= head]  # body cells only
-        uris = [((p.get("image") or {}).get("uri") or "") for _, _, p in placed]
-        repeated = {u for u, n in Counter(uris).items() if n >= 2 and u}
-        for u in repeated:
-            if u not in glyph_of:
-                glyph_of[u] = await classify(u)
+        shape_at = {(r, c): ("vec", key) for r, c, key in vectors.get(idx, [])}
+        taken = {(r, c) for r, c, _ in placed}
+        # (row, col, key, image uri): a picture is keyed by its uri — or by the
+        # vector shape under it, when docling pictured a drawn icon (each such
+        # picture's bytes differ, the shape doesn't, so it is asked about once);
+        # a vector shape alone is written only when it is a status mark.
+        items = [(r, c, shape_at.get((r, c), u), u)
+                 for r, c, p in placed if (u := (p.get("image") or {}).get("uri") or "")]
+        items += [(r, c, key, None) for (r, c), key in shape_at.items() if (r, c) not in taken]
+        if not items:
+            continue
+        counts = Counter(key for _, _, key, _ in items)
+        repeated = [key for key, n in counts.items() if n >= 2]
+        status = [await ask(key) for key in repeated]
         # A repeated icon that is a status mark makes this a status table: its
         # other icons (a cross that appears only once) are asked too.
-        if any(glyph_of.get(u) for u in repeated):
-            for u in set(uris) - repeated:
-                if u and u not in glyph_of:
-                    glyph_of[u] = await classify(u)
+        if any(status):
+            for key in counts:
+                await ask(key)
+        grid = _grid_texts(table)
         cells: dict[tuple[int, int], list[str]] = {}
-        for (r, k, pic), uri in zip(placed, uris):
-            if not uri:
-                continue
-            glyph = GLYPHS.get(glyph_of.get(uri) or "")
-            cells.setdefault((r, k), []).append(glyph or _IMG_LINE.format(uri=uri))
-            removals[uri] += 1
+        for r, k, key, uri in items:
+            glyph = GLYPHS.get(glyph_of.get(key) or "")
+            if glyph:
+                cells.setdefault((r, k), []).append(glyph)
+            elif uri:
+                cells.setdefault((r, k), []).append(_IMG_LINE.format(uri=uri))
+            if uri:
+                removals[uri] += 1
+        if not cells:
+            continue
         for (r, k), tokens in cells.items():
             if r < len(grid) and k < len(grid[r]):
                 grid[r][k] = " ".join([*tokens, grid[r][k]]).strip()

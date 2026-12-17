@@ -157,3 +157,108 @@ def test_removing_the_hoisted_icons_leaves_no_run_of_blank_lines():
     md, _ = _run(_doc([MATRIX], MATRIX_PICS, spaced), {CHECK: "check", CROSS: "cross"})
     assert "\n\n\n" not in md
     assert "Supported workloads:\n\n| Workload" in md
+
+
+# ── Vector icons ─────────────────────────────────────────────────────────────
+# Cohesity's Data Security support matrices draw every check / cross as a small
+# vector shape, not an image: the page has no raster image at all, docling
+# turned only some of the shapes into pictures, and the rest of the cells stayed
+# blank (Cloud Edition table: Azure VMs read "| | | | | ✓ |" for five ticks).
+
+import fitz  # noqa: E402
+
+GREEN, RED = (0, 0.62, 0), (0.96, 0.1, 0.18)
+MATRIX_BLANK_MD = "\n".join([
+    "Supported workloads:", "",
+    "| Workload | YARA | Sophos |", "|---|---|---|", "| VMware | | |", "| Hyper-V | | |", "",
+    "After the table.",
+])
+
+
+def _pdf(marks, borders=True):
+    """A one-page PDF with the matrix's grid lines and a filled 8pt mark (a disc
+    plus a white stroke across it, as a real icon is several paths) per (x, y, colour)."""
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=H)
+    if borders:
+        for y in (105, 125, 145, 165):
+            page.draw_line((50, y), (400, y), color=(0.5, 0.5, 0.5), width=0.5)
+        for x in (50, 150, 250, 400):
+            page.draw_line((x, 105), (x, 165), color=(0.5, 0.5, 0.5), width=0.5)
+    for x, y, colour in marks:
+        page.draw_circle((x + 4, y + 4), 4, color=None, fill=colour)
+        page.draw_line((x + 2, y + 4), (x + 6, y + 4), color=(1, 1, 1), width=1)
+    return doc.tobytes()
+
+
+MATRIX_MARKS = [(180, 131, GREEN), (280, 131, RED), (180, 151, GREEN), (280, 151, GREEN)]
+
+
+def _colour_classifier(answers=None):
+    """Classifies a rendered icon by its centre pixel: green → check, red → cross."""
+    asked = []
+
+    async def classify(uri):
+        import base64
+        asked.append(uri)
+        if answers is not None:
+            return answers
+        pix = fitz.Pixmap(base64.b64decode(uri.split(",", 1)[1]))
+        n, s = pix.n, pix.samples
+        px = [s[i:i + 3] for i in range(0, len(s), n)]
+        green = sum(1 for r, g, b in px if g > 100 and r < 100)
+        red = sum(1 for r, g, b in px if r > 150 and g < 100)
+        return "check" if green > red else "cross" if red else None
+
+    return classify, asked
+
+
+def _run_pdf(doc, pdf, classify):
+    return asyncio.run(reseat_table_icons(doc, classify, pdf_bytes=pdf))["md_content"]
+
+
+def test_vector_status_marks_are_read_from_the_page():
+    classify, asked = _colour_classifier()
+    md = _run_pdf(_doc([MATRIX], [], MATRIX_BLANK_MD), _pdf(MATRIX_MARKS), classify)
+    assert _rows(md) == [["Workload", "YARA", "Sophos"], ["VMware", "✓", "✗"], ["Hyper-V", "✓", "✓"]]
+    assert len(asked) == 2                 # one rendering per distinct shape, grid lines never
+    assert md.index("Supported workloads") < md.index("| Workload") < md.index("After the table")
+
+
+def test_a_cell_docling_already_gave_a_picture_gets_no_second_mark():
+    classify, _ = _colour_classifier()
+    pics = [pic(CHECK, 180, 131)]          # docling caught this one shape as a picture
+    md_in = MATRIX_BLANK_MD.replace("Supported workloads:", f"Supported workloads:\n\n![Image]({CHECK})")
+
+    async def both(uri):
+        return "check" if uri == CHECK else await classify(uri)
+
+    md = _run_pdf(_doc([MATRIX], pics, md_in), _pdf(MATRIX_MARKS), both)
+    assert _rows(md)[1:] == [["VMware", "✓", "✗"], ["Hyper-V", "✓", "✓"]]
+    assert "![Image]" not in md
+
+
+def test_a_picture_of_a_drawn_icon_is_asked_about_as_its_shape():
+    # docling pictures many copies of one drawn tick, each with different bytes;
+    # classified by the shape beneath, the table costs one call per shape.
+    classify, asked = _colour_classifier()
+    pics = [pic(CHECK, 180, 131), pic(UI_A, 180, 151), pic(UI_B, 280, 151)]
+    md_in = MATRIX_BLANK_MD.replace("Supported workloads:", "Supported workloads:\n\n" + "\n".join(
+        f"![Image]({u})" for u in (CHECK, UI_A, UI_B)))
+    md = _run_pdf(_doc([MATRIX], pics, md_in), _pdf(MATRIX_MARKS), classify)
+    assert _rows(md)[1:] == [["VMware", "✓", "✗"], ["Hyper-V", "✓", "✓"]]
+    assert "![Image]" not in md
+    assert len(asked) == 2
+
+
+def test_vector_shapes_that_are_not_status_marks_leave_the_table_alone():
+    classify, asked = _colour_classifier(answers="other")
+    md = _run_pdf(_doc([MATRIX], [], MATRIX_BLANK_MD), _pdf(MATRIX_MARKS), classify)
+    assert md == MATRIX_BLANK_MD
+    assert len(asked) == 1                 # the repeated shape isn't a mark, so the rest aren't asked
+
+
+def test_a_grid_with_no_marks_asks_nothing():
+    classify, asked = _colour_classifier()
+    md = _run_pdf(_doc([MATRIX], [], MATRIX_BLANK_MD), _pdf([]), classify)
+    assert md == MATRIX_BLANK_MD and asked == []
