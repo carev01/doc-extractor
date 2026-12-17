@@ -52,10 +52,15 @@ def test_align_is_fitz_length_and_corrects_drift():
     assert out == sorted(out)                  # monotone non-decreasing
     # Each anchored page's line carries that page's unique content.
     assert "alpha body content" in lines[out[0]]
-    assert "beta body content" in lines[out[1]]
-    assert "delta body content" in lines[out[3]]
-    # The empty page 2 is bracketed between beta(line3) and delta(line5).
+    # Each page starts at its own opening line — its heading, not just the
+    # first long text after it.
+    assert lines[out[1]] == "## Beta Section"
+    assert lines[out[3]] == "## Delta Section"
+
+    # The empty page 2 is bracketed between beta and delta, and holds no line of
+    # page 3's.
     assert out[1] <= out[2] <= out[3]
+    assert out[2] == out[3]
 
 
 def test_align_falls_back_when_too_few_anchors():
@@ -87,3 +92,94 @@ def test_align_lis_rejects_a_stray_anchor():
     out = pc._align_page_lines(lines, json_texts, page_texts, 3, seg_starts)
     assert len(out) == 3
     assert out == sorted(out)   # still monotone despite the stray anchor
+
+
+# A page's start is pinned to its first *anchorable* text — a unique element of
+# 20+ characters. Whatever the page opens with before that (a table continued
+# from the page before, a short heading, a legend) used to stay in the previous
+# page's slice, so a VLM re-conversion of the page — which transcribes the whole
+# page — spliced in a second copy of it (Cohesity Data Security guide p.62: the
+# NAS support table twice, the VLM's copy with blank cells).
+
+def _security_guide_pages():
+    lines = [
+        "intro text for the cluster workloads page",              # 0  p0 anchor
+        "| Source Type | Source Name | Anomaly Detection |",       # 1  p0 table
+        "|---|---|---|",                                           # 2
+        "| Virtual Machine | VMware vSphere | ✓ |",                # 3
+        "",                                                         # 4
+        "| Source Type | Source Name | Anomaly Detection |",       # 5  p1 table (opens p1)
+        "|---|---|---|",                                           # 6
+        "| NAS | Cohesity SmartFiles and more | ✓ |",              # 7
+        "| | Pure Storage FlashBlade arrays | ✗ |",                # 8
+        "",                                                         # 9
+        "## Legend :",                                              # 10 p1, short
+        "- l = Supported",                                          # 11 p1, short
+        "",                                                         # 12
+        "### Considerations for Cluster Workloads",                 # 13 p1 anchor
+        "before using cluster workloads review the limits",         # 14
+    ]
+    json_texts = [
+        _elem("intro text for the cluster workloads page", 1),
+        _elem("Legend :", 2),
+        _elem("Considerations for Cluster Workloads", 2),
+        _elem("before using cluster workloads review the limits", 2),
+    ]
+    page_texts = [
+        "intro text for the cluster workloads page\nSource Type\nSource Name\n"
+        "Anomaly\nDetection\nVirtual Machine\nVMware vSphere",
+        "Source Type\nSource Name\nAnomaly\nDetection\nNAS\nCohesity SmartFiles\nand more\n"
+        "Pure Storage\nFlashBlade arrays\nLegend:\nl\n= Supported\n"
+        "Considerations for Cluster Workloads\nbefore using cluster workloads\nreview the limits",
+    ]
+    return lines, json_texts, page_texts
+
+
+def test_a_table_that_opens_a_page_starts_that_page():
+    lines, json_texts, page_texts = _security_guide_pages()
+    out = pc._align_page_lines(lines, json_texts, page_texts, 2, [0, 13])
+    assert out == [0, 5]          # the continued table, not the first long text
+
+
+def test_a_vlm_page_replaces_the_table_it_transcribes_rather_than_repeating_it():
+    lines, json_texts, page_texts = _security_guide_pages()
+    starts = pc._align_page_lines(lines, json_texts, page_texts, 2, [0, 13])
+    conv = pc.ConvertedDoc(markdown="\n".join(lines), headings=[], page_texts=page_texts,
+                           table_pages=set(), images=[], engine="docling",
+                           page_line_starts=starts)
+    pages = pc.split_pages(conv)
+    pages[1] = "| NAS | Cohesity SmartFiles and more | ✔️ |\n\nconsiderations (vlm)"
+    md, _ = pc.rebuild_from_pages(pages)
+    assert md.count("Cohesity SmartFiles") == 1
+    assert "VMware vSphere" in md  # page 0's own table is untouched
+
+
+def test_a_short_heading_that_opens_a_page_starts_that_page():
+    lines = [
+        "alpha body content that is unique aaa",   # 0 p0 anchor
+        "closing words of page zero text",          # 1 p0
+        "",                                          # 2
+        "## Beta Section",                          # 3 p1 heading (short)
+        "beta body content that is unique bbb",     # 4 p1 anchor
+    ]
+    json_texts = [_elem(lines[0], 1), _elem("Beta Section", 2), _elem(lines[4], 2)]
+    page_texts = ["alpha body content that is unique aaa closing words of page zero text",
+                  "Beta Section beta body content that is unique bbb"]
+    assert pc._align_page_lines(lines, json_texts, page_texts, 2, [0, 4]) == [0, 3]
+
+
+def test_the_pull_back_stops_at_the_previous_pages_own_lines():
+    # Page 0 ends with a line that is only on page 0; the walk back from page 1's
+    # anchor must not cross it, even though page 1 repeats a running header.
+    lines = [
+        "alpha body content that is unique aaa",   # 0 p0
+        "Running Header Text",                      # 1 both pages (running header)
+        "last paragraph only on page zero here",    # 2 p0 only
+        "Running Header Text",                      # 3 both
+        "beta body content that is unique bbb",     # 4 p1 anchor
+    ]
+    json_texts = [_elem(lines[0], 1), _elem(lines[4], 2)]
+    page_texts = ["alpha body content that is unique aaa Running Header Text "
+                  "last paragraph only on page zero here",
+                  "Running Header Text beta body content that is unique bbb"]
+    assert pc._align_page_lines(lines, json_texts, page_texts, 2, [0, 4]) == [0, 4]

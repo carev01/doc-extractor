@@ -397,7 +397,56 @@ def _align_page_lines(lines, json_texts, page_texts, page_count, seg_starts):
     for p in range(1, page_count):
         if starts[p] < starts[p - 1]:
             starts[p] = starts[p - 1]
+
+    # (5) Pull each start back over what the page opens with before its anchor.
+    for p in range(1, page_count):
+        starts[p] = _pull_back_page_start(
+            lines, norm_lines, starts[p], starts[p - 1], _npage(p), _npage(p - 1))
     return starts
+
+
+_OWN_LINE_MIN_CHARS = 4  # a shorter normalized line ("l", "–") says nothing
+
+
+def _pull_back_page_start(lines, norm_lines, start, prev_start, pn, prev_pn) -> int:
+    """Move page ``p``'s start up over the lines just above it that are page p's.
+
+    An anchor is the page's first *unique 20+ character* text, so whatever the page
+    opens with before it — a table continued from the page before (table rows are
+    no json text), a short heading, a legend — was left in the previous page's
+    slice. A VLM re-conversion transcribes the whole page and replaces only the
+    slice, so that content came back twice (Cohesity Data Security p.62: the NAS
+    support table, the VLM's copy with blank cells).
+
+    Walking up from the start, a line whose text is on this page and not the
+    previous one (fitz text, normalized) is this page's; one only on the previous
+    page stops the walk; anything else (blank, too short, on both or neither — a
+    running header, a table header whose cells fitz orders differently) is passed
+    over. The start moves to the earliest line of this page's found, and then to
+    the top of the table that line is in, since a table header names no page.
+    """
+    # Down to the previous start itself: an empty page (an image-only page, or one
+    # interpolated onto the next page's opening line) may end up with no lines.
+    lo = prev_start
+    earliest = None
+    i = start - 1
+    while i >= lo:
+        k = norm_lines[i]
+        if len(k) >= _OWN_LINE_MIN_CHARS:
+            on_p, on_prev = k in pn, k in prev_pn
+            if on_prev and not on_p:
+                break
+            if on_p and not on_prev:
+                earliest = i
+        i -= 1
+    if earliest is None:
+        return start
+    while earliest - 1 >= lo and lines[earliest - 1].lstrip().startswith("|"):
+        k = norm_lines[earliest - 1]
+        if len(k) >= _OWN_LINE_MIN_CHARS and k in prev_pn and k not in pn:
+            break
+        earliest -= 1
+    return earliest
 
 
 def _build_converted_doc(doc: dict, pdf_bytes: bytes) -> ConvertedDoc:
