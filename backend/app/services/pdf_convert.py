@@ -314,7 +314,7 @@ def _lis_keep(vals: list[int]) -> list[int]:
     return out
 
 
-def _align_page_lines(lines, json_texts, page_texts, page_count, seg_starts):
+def _align_page_lines(lines, json_texts, page_texts, page_count, seg_starts, json_tables=None):
     """Build a fitz-authoritative ``page_line_starts`` (length == page_count, index
     == fitz page) from verified anchors. Falls back to ``seg_starts`` (the marker
     behavior) when it can't build a trustworthy map, so no document regresses."""
@@ -348,13 +348,24 @@ def _align_page_lines(lines, json_texts, page_texts, page_count, seg_starts):
         p = prov[0].get("page_no") if prov else None
         if isinstance(p, int) and 0 <= p - 1 < page_count:
             raw.setdefault(p - 1, ln)
+    text_anchored = set(raw)
+
+    # (1b) Anchors from json tables: a table paired with its markdown block by its
+    #      body rows starts on the page docling put it on. A page that is only
+    #      tables has no text to anchor it, and its rows often repeat on other
+    #      pages, so (3) would place it on whichever page first shows a row of it
+    #      (NetVault Plug-in for MySQL pp.41-43: a page left empty, its table
+    #      under the next page, and the VLM copy of it stored beside that).
+    for p, ln in _table_anchors(lines, json_tables or [], page_count).items():
+        raw[p] = min(raw.get(p, ln), ln)
 
     # (2) Keep only the longest page-ordered, line-increasing anchor subset.
     pages_sorted = sorted(raw)
     keep = _lis_keep([raw[p] for p in pages_sorted])
     anchors = {pages_sorted[i]: raw[pages_sorted[i]] for i in keep}
     # Need enough evidence to trust the rebuild; else keep current behavior.
-    if len(anchors) < max(2, page_count // 10):
+    # Only text anchors count: tables refine a rebuild, they never enable one.
+    if len(text_anchored.intersection(anchors)) < max(2, page_count // 10):
         return seg_starts
 
     anc_pages = sorted(anchors)
@@ -391,6 +402,8 @@ def _align_page_lines(lines, json_texts, page_texts, page_count, seg_starts):
                 placed = int(round(lo_line + frac * (hi_line - lo_line)))
             else:
                 placed = lo_line
+            placed = _push_past_previous_page(
+                lines, norm_lines, placed, min(hi_line, n_lines), pn, prev_pn)
         starts[p] = placed
 
     # (4) Monotone non-decreasing (clamp any residual disorder from interpolation).
@@ -403,6 +416,41 @@ def _align_page_lines(lines, json_texts, page_texts, page_count, seg_starts):
         starts[p] = _pull_back_page_start(
             lines, norm_lines, starts[p], starts[p - 1], _npage(p), _npage(p - 1))
     return starts
+
+
+def _push_past_previous_page(lines, norm_lines, placed, hi, pn, prev_pn) -> int:
+    """Move an interpolated start down past the lines that only the previous page
+    has. An image-only page has no text to place it, so its start is a guess
+    between its neighbours; landing on the previous page's last sentence would
+    let a VLM transcription of the picture replace that sentence (Cohesity Data
+    Security p.58). Stops at the first line that is this page's own."""
+    i = placed
+    while i < hi:
+        k = norm_lines[i]
+        if len(k) >= _OWN_LINE_MIN_CHARS:
+            on_p, on_prev = k in pn, k in prev_pn
+            if on_p and not on_prev:
+                break
+            if on_prev and not on_p:
+                placed = i + 1
+        i += 1
+    while placed < hi and not lines[placed].strip():
+        placed += 1
+    return placed
+
+
+def _table_anchors(lines: list[str], json_tables: list[dict], page_count: int) -> dict[int, int]:
+    """{page: first line of the first table docling put on that page}, for each
+    json table paired with a markdown block (body rows equal, document order)."""
+    blocks = pdf_table_icons._md_table_blocks(lines)
+    out: dict[int, int] = {}
+    for idx, (k, _hdr) in pdf_table_icons._pair(json_tables, blocks, lines).items():
+        prov = json_tables[idx].get("prov") or []
+        p = prov[0].get("page_no") if prov else None
+        if isinstance(p, int) and 0 <= p - 1 < page_count:
+            a = blocks[k][0]
+            out[p - 1] = min(out.get(p - 1, a), a)
+    return out
 
 
 _OWN_LINE_MIN_CHARS = 4  # a shorter normalized line ("l", "–") says nothing
@@ -469,7 +517,7 @@ def _build_converted_doc(doc: dict, pdf_bytes: bytes) -> ConvertedDoc:
     page_texts = _page_texts(pdf_bytes)
     page_line_starts = _align_page_lines(
         md.split("\n"), json_content.get("texts") or [], page_texts,
-        len(page_texts), seg_starts)
+        len(page_texts), seg_starts, json_tables=json_content.get("tables") or [])
     return ConvertedDoc(
         markdown=md,
         headings=_parse_headings(json_content),

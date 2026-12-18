@@ -183,3 +183,82 @@ def test_the_pull_back_stops_at_the_previous_pages_own_lines():
                   "last paragraph only on page zero here",
                   "Running Header Text beta body content that is unique bbb"]
     assert pc._align_page_lines(lines, json_texts, page_texts, 2, [0, 4]) == [0, 4]
+
+
+def _table(rows, page1):
+    return {"prov": [{"page_no": page1}],
+            "data": {"grid": [[{"text": c} for c in r] for r in rows]}}
+
+
+def _compat_guide_pages():
+    """A compatibility guide whose middle pages are nothing but tables (NetVault's
+    Plug-in for MySQL, pp.40-43): no text there is unique enough to anchor a page,
+    and a row of one page's table repeats on another page further on."""
+    header = ["Application", "14.x"]
+    t0 = [header, ["MySQL Community Server 8.0 (64-bit)", "X"], ["MySQL Standard Edition 8.0 (64-bit)", "X"]]
+    t1 = [header, ["MySQL Enterprise Edition 8.0 (64-bit)", "X"], ["MySQL Enterprise Backup 8.0 (64-bit)", "X"]]
+    t2 = [header, ["MySQL Community Server 8.0 (64-bit)", "X"], ["MariaDB 10.3 (64-bit)", "X"]]
+
+    def md(t):
+        return ["| " + " | ".join(t[0]) + " |", "| --- | --- |"] + [
+            "| " + " | ".join(r) + " |" for r in t[1:]]
+
+    lines = (["Overview of the plug-in compatibility matrix", ""] + md(t0) + [""]
+             + md(t1) + [""] + md(t2) + ["", "Closing notes about the compatibility guide end"])
+    json_texts = [_elem("Overview of the plug-in compatibility matrix", 1),
+                  _elem("Closing notes about the compatibility guide end", 4)]
+    flat = lambda t: " ".join(c for r in t for c in r)
+    page_texts = ["Overview of the plug-in compatibility matrix " + flat(t0),
+                  flat(t1), flat(t2), "Closing notes about the compatibility guide end"]
+    tables = [_table(t0, 1), _table(t1, 2), _table(t2, 3)]
+    return lines, json_texts, page_texts, tables
+
+
+def test_a_page_of_only_tables_starts_at_the_table_docling_puts_on_it():
+    lines, json_texts, page_texts, tables = _compat_guide_pages()
+    out = pc._align_page_lines(lines, json_texts, page_texts, 4, [0, 7, 12, 17],
+                               json_tables=tables)
+    assert out == [0, 7, 12, 17]
+    assert lines[out[2] + 2] == "| MySQL Community Server 8.0 (64-bit) | X |"
+
+
+def test_a_vlm_page_replaces_its_own_table_when_only_tables_place_it():
+    # The VLM transcription of page 1 must replace page 1's table, not leave it
+    # under page 2 to be stored a second time.
+    lines, json_texts, page_texts, tables = _compat_guide_pages()
+    starts = pc._align_page_lines(lines, json_texts, page_texts, 4, [0, 7, 12, 17],
+                                  json_tables=tables)
+    conv = pc.ConvertedDoc(markdown="\n".join(lines), headings=[], page_texts=page_texts,
+                           table_pages=set(), images=[], engine="docling",
+                           page_line_starts=starts)
+    pages = pc.split_pages(conv)
+    pages[1] = "| Application | 14.x |\n| --- | --- |\n| MySQL Enterprise Edition 8.0 (64-bit) | X |"
+    md, _ = pc.rebuild_from_pages(pages)
+    assert md.count("MySQL Enterprise Edition 8.0 (64-bit)") == 1
+
+
+def test_an_interpolated_start_skips_lines_only_the_previous_page_has():
+    # Page 1 is image-only, so its start is interpolated between pages 0 and 2.
+    # The midpoint falls on page 0's last sentence; escalating page 1 would then
+    # replace that sentence with a transcription of the picture.
+    lines = [
+        "Alpha section opening text that is unique",   # 0 page0 anchor
+        "",
+        "Alpha middle paragraph that is long enough",   # 2
+        "",
+        "Alpha closing sentence about summaries here",  # 4 page0 only
+        "",
+        "<!-- image -->",                                # 6 page1 (image)
+        "",
+        "Gamma section opening text that is unique",   # 8 page2 anchor
+    ]
+    json_texts = [_elem("Alpha section opening text that is unique", 1),
+                  _elem("Gamma section opening text that is unique", 3)]
+    page_texts = [
+        "Alpha section opening text that is unique Alpha middle paragraph that is "
+        "long enough Alpha closing sentence about summaries here",
+        "Running header 58",
+        "Gamma section opening text that is unique",
+    ]
+    out = pc._align_page_lines(lines, json_texts, page_texts, 3, [0, 6, 8])
+    assert out == [0, 6, 8]

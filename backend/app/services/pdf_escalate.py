@@ -101,6 +101,7 @@ def score_page(page_md: str, page_idx: int, converted: ConvertedDoc) -> list[str
 
 from app.services import docling_client
 from app.services.docling_client import DoclingConversionFailed, DoclingServeError
+from app.services.latex_tables import latex_tables_to_markdown
 from app.services.sanitize import sanitize_markdown
 
 
@@ -150,7 +151,8 @@ async def escalate_page(
             _report(on_error, page0, str(exc))
             return None
         md, images = _content_address_data_uris(doc.get("md_content") or "")
-        return sanitize_markdown(md), images
+        # Asked for markdown, the model still writes the odd table as LaTeX.
+        return latex_tables_to_markdown(sanitize_markdown(md)), images
 
 
 async def escalate_low_confidence_pages(
