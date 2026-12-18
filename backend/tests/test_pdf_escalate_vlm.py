@@ -40,6 +40,21 @@ async def test_escalate_page_extracts_single_page_and_uses_vlm(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_escalate_page_turns_a_latex_table_into_markdown(monkeypatch):
+    # The VLM sometimes answers a table in LaTeX; stored as is, readers got code.
+    monkeypatch.setattr(esc, "_extract_page_range", lambda *a: b"%PDF-x")
+
+    async def fake_convert_async(pdf_bytes, **kw):
+        return {"md_content": "Table 39.\n\n\\begin{tabular}{|l|l|} \\hline Name &amp; "
+                              "Value \\ \\hline a &amp; 1 \\ \\hline \\end{tabular}\n"}
+
+    monkeypatch.setattr(esc.docling_client, "convert_async", fake_convert_async)
+    md, _ = await esc.escalate_page(b"WHOLE", 0)
+    assert "tabular" not in md
+    assert "| Name | Value |\n| --- | --- |\n| a | 1 |" in md
+
+
+@pytest.mark.asyncio
 async def test_escalate_page_content_addresses_images(monkeypatch):
     b64 = base64.b64encode(b"fake-png-bytes").decode("ascii")
     monkeypatch.setattr(esc, "_extract_page_range", lambda *a: b"%PDF-x")
