@@ -11,7 +11,8 @@ A source is held only on a definitive "not in this release":
 
 - ``{rev}`` templates: the profile's ``resolve_revision`` raises
   ``NotPublished`` (the release lists other publications, not this one);
-- ``{version}``-only templates: the resolved URL answers 404 / 410.
+- ``{version}``-only templates: the resolved URL answers 404 / 410 (or the
+  profile's ``availability_url`` for it, where the page itself never does).
 
 Anything less certain (a failed lookup, a 403 from an edge, a timeout) is
 "unknown" and keeps today's behaviour: a ``{rev}`` bump is blocked until it
@@ -103,7 +104,12 @@ async def check_published(source, template: str, version: str, profile, scraper)
         )
 
     url = resolve_template(template, version)
-    found = await probe_url(url, getattr(profile, "raw_user_agent", None))
+    # A viewer that answers 200 for any document id is probed where a missing one
+    # does 404 (see doc_display).
+    probe_at = getattr(profile, "availability_url", None)
+    found = await probe_url(
+        probe_at(url) if probe_at else url, getattr(profile, "raw_user_agent", None)
+    )
     if found is False:
         return Availability(NOT_PUBLISHED, url=url, detail=f"{url} is not found (404)")
     return Availability(PUBLISHED if found else UNKNOWN, url=url)
