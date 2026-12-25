@@ -64,6 +64,17 @@ def strip_selectors(html: str, selectors: list[str] | None) -> str:
     return str(soup)
 
 
+def absolutize_links(html: str, url: str) -> str:
+    """Resolve relative ``<a href>`` values against *url*; in-page ``#`` links stay."""
+    if not html:
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.find_all("a", href=True):
+        if not a["href"].startswith("#"):
+            a["href"] = urljoin(url, a["href"])
+    return str(soup)
+
+
 def scope_content_html(
     raw_html: str,
     url: str,

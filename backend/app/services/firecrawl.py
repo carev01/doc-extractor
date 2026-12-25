@@ -45,7 +45,7 @@ from app.services import version_hold, webhook_dispatcher
 from app.services.profiles import registry as profile_registry
 from app.services.profiles.base import TocEntry as ProfileTocEntry
 from app.services.profiles.base import call_build_toc, call_resolve_revision
-from app.services.profiles.content_scope import scope_content_html, strip_selectors
+from app.services.profiles.content_scope import absolutize_links, scope_content_html, strip_selectors
 from app.services.profiles.detector import detect_platform
 import app.services.profiles.llm as llm_mod
 from app.services.profiles.scraper import Scraper
@@ -1785,6 +1785,8 @@ class FirecrawlService:
                     # exclude-only pass — e.g. Red Hat PreviousNext / copy-link).
                     html = (data or {}).get("innerHtml", "")
                     html = strip_selectors(html, (content_spec or {}).get("excludeTags"))
+                    if (content_spec or {}).get("absolute_links"):
+                        html = absolutize_links(html, url)
                     return {
                         "contentHtml": html,
                         "contentText": "",
