@@ -145,3 +145,104 @@ def test_the_site_banner_is_stripped_but_real_admonitions_stay():
     assert "MCP server" not in out and "Connect now" not in out
     assert "Back up etcd before hibernating." in out
     assert out.index("Chapter 4.") < out.index("Body.")
+
+
+# ── Topic-per-page portals ──────────────────────────────────────────────────
+# Since 2026-12 the portal serves one page per topic at `<product>/<version>/<slug>`,
+# and every page's `nav#toc` is the whole product's tree (10,963 entries), as nested
+# <ul>s inside one accordion panel per area.
+DOC = "https://docs.redhat.com/en/documentation/openshift_container_platform/5.0/"
+P = "/en/documentation/openshift_container_platform/5.0/"
+
+
+def _li(slug, title, *children):
+    kids = f'<ul hidden="">{"".join(children)}</ul>' if children else ""
+    return (f'<li><div class="expandable-item"><rh-button></rh-button>'
+            f'<a href="{P}{slug}">{title}</a></div>{kids}</li>')
+
+
+TOPIC_NAV = (
+    '<nav id="toc" class="topic-toc-list"><rh-accordion>'
+    '<rh-accordion-header>Install</rh-accordion-header><rh-accordion-panel><ul>'
+    + _li("install-intro", "Install")
+    + '</ul></rh-accordion-panel>'
+    '<rh-accordion-header>Administer</rh-accordion-header><rh-accordion-panel><ul>'
+    + _li("administer-oadp_intro", "Protect application data with OADP",
+          _li("administer-oadp_install_intro", "About installing OADP",
+              _li("administer-oadp_install_aws", "Install on AWS")),
+          _li("administer-oadp_uninstall_intro", "Uninstall OADP"))
+    + _li("administer-bare_metal", "Expand a bare metal cluster")
+    + _li("administer-graceful_cluster_shutdown_intro", "Shut down the cluster gracefully",
+          _li("administer-graceful_shutdown", "Shutting down the cluster"))
+    + _li("administer-hibernating_cluster_intro", "Hibernate a cluster")
+    + '</ul></rh-accordion-panel></rh-accordion></nav>'
+)
+
+
+class _Source:
+    def __init__(self, sections=None):
+        self.profile_config = {"topic_sections": sections} if sections else None
+
+
+def _topic_scraper(root="administer-oadp_intro"):
+    return FakeScraper({}, warmup_render_by_url={DOC + root: {"outerHtml": TOPIC_NAV}})
+
+
+@pytest.mark.asyncio
+async def test_topic_page_keeps_only_its_own_subtree_nested():
+    toc = await WarmupBookProfile().build_toc(DOC + "administer-oadp_intro", _topic_scraper())
+    assert [(e.level, e.title, e.url.removeprefix(DOC), (e.parent_url or "").removeprefix(DOC))
+            for e in toc] == [
+        (0, "Protect application data with OADP", "administer-oadp_intro", ""),
+        (1, "About installing OADP", "administer-oadp_install_intro", "administer-oadp_intro"),
+        (2, "Install on AWS", "administer-oadp_install_aws", "administer-oadp_install_intro"),
+        (1, "Uninstall OADP", "administer-oadp_uninstall_intro", "administer-oadp_intro"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_topic_sections_add_other_subtrees():
+    src = _Source(["administer-hibernating_cluster_intro",
+                   "administer-graceful_cluster_shutdown_intro"])
+    toc = await WarmupBookProfile().build_toc(
+        DOC + "administer-oadp_intro", _topic_scraper(), source=src)
+    # The base page's own subtree, then the portal's order, whatever the config's.
+    assert [(e.level, e.url.removeprefix(DOC)) for e in toc[4:]] == [
+        (0, "administer-graceful_cluster_shutdown_intro"),
+        (1, "administer-graceful_shutdown"),
+        (0, "administer-hibernating_cluster_intro"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_section_inside_the_base_subtree_is_not_listed_twice():
+    toc = await WarmupBookProfile().build_toc(
+        DOC + "administer-oadp_intro", _topic_scraper(),
+        source=_Source(["administer-oadp_install_intro"]))
+    assert len(toc) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_configured_section_the_portal_no_longer_lists_fails_the_run():
+    # Dropping it quietly would retire its articles with a run that "succeeded".
+    with pytest.raises(ValueError, match="administer-gone"):
+        await WarmupBookProfile().build_toc(
+            DOC + "administer-oadp_intro", _topic_scraper(), source=_Source(["administer-gone"]))
+
+
+@pytest.mark.asyncio
+async def test_unknown_topic_page_yields_nothing():
+    # [] reaches the TOC-collapse guard; the whole product must never be taken instead.
+    assert await WarmupBookProfile().build_toc(DOC + "nope", _topic_scraper("nope")) == []
+    assert await WarmupBookProfile().build_toc(DOC + "nope", FakeScraper({})) == []
+
+
+def test_topic_links_are_made_absolute():
+    from app.services.profiles.content_scope import absolutize_links
+    assert WarmupBookProfile().browserless_content_spec()["absolute_links"] is True
+    out = absolutize_links(
+        '<a href="administer-oadp_plugins">p</a><a href="#here">h</a>'
+        '<a href="https://x.test/y">x</a><a href="mailto:a@b.c">m</a><a>n</a>',
+        DOC + "administer-oadp_intro")
+    assert f'href="{DOC}administer-oadp_plugins"' in out
+    assert 'href="#here"' in out and 'href="https://x.test/y"' in out and 'href="mailto:a@b.c"' in out

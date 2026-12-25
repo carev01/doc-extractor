@@ -28,10 +28,21 @@ Content: a chapter's body is ``<article>`` (it carries the chapter ``<h1>`` and
 every sub-section, and — unlike ``#main-content`` — excludes the global
 navigation sidebar). Fetched via warm-up render, innerHTML markdownified.
 
+Topic-per-page portals (since 2026-12, OpenShift 4.22 and 5.0): the books are gone
+and each topic is its own page at ``<product>/<version>/<slug>``. Every page's
+``nav#toc`` is the *whole product's* tree (10,963 entries, 7 MB), fully nested in
+the served HTML, so a source is the subtree under its ``base_url`` page. Topics a
+book used to hold may now sit beside that subtree; ``profile_config
+["topic_sections"]`` lists the slugs of further subtrees to include (slugs carry
+no version, so they survive a bump). A listed slug the tree lacks fails the run:
+skipping it would retire its articles while the run reported success. A URL with
+``/html/`` or ``/html-single/`` is still read as a book.
+
 Detection: cold root HTML is the WAF block page, so an HTML fingerprint is
 useless; we match by the publisher host + ``/documentation/`` path instead.
 """
 
+import asyncio
 from urllib.parse import urldefrag, urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -48,6 +59,8 @@ _WARMUP_URL = "https://docs.redhat.com/en"
 # <article> (excludes the global nav sidebar that #main-content also contains).
 _TOC_SELECTOR = "#main-content"
 _CONTENT_SELECTOR = "article"
+# The product-wide topic tree of a topic-per-page portal.
+_TOPIC_NAV_SELECTOR = "nav#toc"
 
 
 def _to_multipage(url: str) -> str:
@@ -65,6 +78,55 @@ def _book_prefix(index_url: str) -> str:
     return base.rsplit("/", 1)[0] + "/"          # …/<book>/foo -> …/<book>/
 
 
+def _is_book(url: str) -> bool:
+    path = urlparse(url).path
+    return "/html/" in path or "/html-single/" in path
+
+
+def _slug(url: str) -> str:
+    return urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _topic_toc(nav_html: str, root_url: str, sections: list[str]) -> list[TocEntry]:
+    """The subtree under *root_url*'s topic, then those of *sections* in nav order."""
+    nav = BeautifulSoup(nav_html, "html.parser").select_one(_TOPIC_NAV_SELECTOR)
+    root = _slug(root_url)
+    wanted = {root, *sections}
+    tops: dict[str, object] = {}          # slug -> its first <li>, in nav order
+    for a in nav.select("li a[href]") if nav else ():
+        slug = _slug(urljoin(root_url, a["href"]))
+        if slug in wanted:
+            tops.setdefault(slug, a.find_parent("li"))
+    if root not in tops:
+        return []
+    missing = [s for s in sections if s not in tops]
+    if missing:
+        raise ValueError(
+            f"topic_sections not in the portal's table of contents: {', '.join(missing)}")
+
+    out: list[TocEntry] = []
+    seen: set[str] = set()
+
+    def walk(li, level: int, parent: str | None) -> None:
+        a = li.find("a", href=True)
+        if a is None:
+            return
+        url = urldefrag(urljoin(root_url, a["href"].strip()))[0]
+        if url in seen:
+            return
+        seen.add(url)
+        out.append(TocEntry(title=a.get_text(" ", strip=True) or url, url=url,
+                            level=level, is_article=True, parent_url=parent))
+        for ul in li.find_all("ul", recursive=False):
+            for child in ul.find_all("li", recursive=False):
+                walk(child, level + 1, url)
+
+    walk(tops.pop(root), 0, None)
+    for li in tops.values():
+        walk(li, 0, None)
+    return out
+
+
 class WarmupBookProfile:
     name = "warmup_book"
     # WAF (Akamai) blocks Firecrawl; TOC and content both go through Browserless
@@ -79,7 +141,21 @@ class WarmupBookProfile:
         p = urlparse(root_url)
         return p.netloc.endswith(_PUBLISHER_HOST) and _DOC_PATH in p.path
 
-    async def build_toc(self, root_url: str, scraper) -> list[TocEntry]:
+    async def _build_topic_toc(self, root_url: str, scraper, source) -> list[TocEntry]:
+        sections = (getattr(source, "profile_config", None) or {}).get("topic_sections") or []
+        try:
+            data = await scraper.warmup_render(
+                root_url, selector=_TOPIC_NAV_SELECTOR, warmup_url=_WARMUP_URL
+            )
+        except Exception:
+            return []
+        # 7 MB of nav takes seconds to parse: off the loop, or the heartbeat starves.
+        return await asyncio.to_thread(
+            _topic_toc, (data or {}).get("outerHtml") or "", root_url, sections)
+
+    async def build_toc(self, root_url: str, scraper, source=None) -> list[TocEntry]:
+        if not _is_book(root_url):
+            return await self._build_topic_toc(root_url, scraper, source)
         index_url = _to_multipage(root_url)
         prefix = _book_prefix(index_url)
         try:
@@ -129,6 +205,8 @@ class WarmupBookProfile:
             "warmup_url": _WARMUP_URL,
             "excludeTags": ["nav.pagination", ".copy-link-tooltip",
                             "rh-alert.banner-wrapper"],
+            # Topic pages link each other by bare slug.
+            "absolute_links": True,
         }
 
     def content_config(self) -> dict:
