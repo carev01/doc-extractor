@@ -107,7 +107,7 @@ pass `force: true` to proceed and let the next run resolve it.
 | `POST` | `/api/extraction/runs/{run_id}/pause` | Pause a running extraction |
 | `POST` | `/api/extraction/runs/{run_id}/resume` | Resume a paused extraction |
 | `POST` | `/api/extraction/runs/{run_id}/retry-escalation` | Retry VLM escalation for failed pages |
-| `POST` | `/api/extraction/runs/{run_id}/retry-blocked` | Re-scrape only the pages a run recorded as bot-blocked (no TOC re-discovery). 409 if nothing blocked or a run is active. |
+| `POST` | `/api/extraction/runs/{run_id}/retry-blocked` | Re-scrape only the pages a run recorded as missed: bot-blocked, or no content came back (no TOC re-discovery). A run lists them in `blocked_pages` as `{url, title, reason}`, `reason` being `blocked` or `unread`. 409 if none were missed or a run is active. |
 | `POST` | `/api/extraction/resanitize/{source_id}` | Re-sanitize all articles for a source |
 
 ### Bulk extract

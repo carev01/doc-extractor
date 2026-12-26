@@ -117,7 +117,7 @@ async def test_run_status_exposes_blocked_pages_list(client):
         {"url": "https://docs.example.com/a", "title": "Alpha",
          "toc_entry_id": None, "sort_order": 1, "topic_key": None},
         {"url": "https://docs.example.com/b", "title": "Bravo",
-         "toc_entry_id": None, "sort_order": 2, "topic_key": None},
+         "toc_entry_id": None, "sort_order": 2, "topic_key": None, "reason": "unread"},
     ]
     sid, rid = await _web_source_with_run(factory, pending)
 
@@ -127,8 +127,8 @@ async def test_run_status_exposes_blocked_pages_list(client):
     assert body["blocked_warning"] is True
     assert body["blocked_count"] == 2
     assert body["blocked_pages"] == [
-        {"url": "https://docs.example.com/a", "title": "Alpha"},
-        {"url": "https://docs.example.com/b", "title": "Bravo"},
+        {"url": "https://docs.example.com/a", "title": "Alpha", "reason": "blocked"},
+        {"url": "https://docs.example.com/b", "title": "Bravo", "reason": "unread"},
     ]
 
 

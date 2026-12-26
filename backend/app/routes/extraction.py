@@ -263,7 +263,7 @@ async def retry_blocked(
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
-    """Re-scrape the pages a prior run recorded as bot-blocked, without redoing
+    """Re-scrape the pages a prior run recorded as bot-blocked or unread, without redoing
     TOC discovery or re-scraping the rest of the source. Enqueues a lightweight
     kind="retry_blocked" run that carries the blocked-page list. 409 if there is
     nothing blocked or a run is already active for the source."""
@@ -274,7 +274,7 @@ async def retry_blocked(
         raise HTTPException(status_code=404, detail="Run not found")
     if not run.blocked_pending:
         raise HTTPException(
-            status_code=409, detail="This run has no blocked pages to retry"
+            status_code=409, detail="This run has no missed pages to retry"
         )
     source = await db.get(DocumentationSource, run.source_id)
     if source is None:
@@ -303,7 +303,7 @@ async def retry_blocked(
         run_id=new_run.id,
         source_id=run.source_id,
         status="pending",
-        message="Blocked-page retry queued. Poll /api/extraction/runs/{run_id} for progress.",
+        message="Missed-page retry queued. Poll /api/extraction/runs/{run_id} for progress.",
     )
 
 
@@ -429,7 +429,8 @@ async def get_run_status(
         # detail endpoint — the list can hold up to _BLOCKED_PENDING_CAP items,
         # too heavy to inline in the all-runs listing.
         "blocked_pages": [
-            {"url": b.get("url"), "title": b.get("title")}
+            {"url": b.get("url"), "title": b.get("title"),
+             "reason": b.get("reason") or "blocked"}
             for b in (run.blocked_pending or [])
         ],
         "current_phase": run.current_phase,

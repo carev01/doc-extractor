@@ -72,6 +72,12 @@ _BLOCKED_MSG = (
     "Bot protection (e.g. Akamai/Cloudflare) blocked one or more pages; those "
     "pages were not stored. The site likely needs a warm-up/stealth profile."
 )
+# The same for pages that merely yielded no content (``reason: "unread"`` in
+# blocked_pending): an empty or failed render, or a stored page not refreshed.
+_UNREAD_MSG = (
+    "One or more pages could not be read and were not updated; they are listed "
+    "on the run and can be retried."
+)
 # Cap on how many blocked-page descriptors we accumulate on a run's
 # blocked_pending. A partial block (the retryable case) is by definition a small
 # fraction; a fully-blocked run fails loudly and doesn't need the whole list, so
@@ -475,6 +481,14 @@ def _should_auto_retry_blocked(n_blocked: int, total: int, max_pct: float) -> bo
     if n_blocked <= 0 or total <= 0 or max_pct <= 0:
         return False
     return (100.0 * n_blocked / total) <= max_pct
+
+
+def _pending_message(items: list[dict]) -> str:
+    """The warning for a run's leftover pages. Bot protection is blamed only when
+    a page was actually blocked (a descriptor without ``reason: "unread"``)."""
+    if all(it.get("reason") == "unread" for it in items):
+        return _UNREAD_MSG
+    return _BLOCKED_MSG
 
 
 def _dedup_blocked(items: list | None) -> list[dict]:
@@ -1120,6 +1134,85 @@ class FirecrawlService:
         )).scalar_one_or_none() or {}
         return cfg.get("page_dates", True) is not False
 
+    async def _append_pending(self, db: AsyncSession, run_id: uuid.UUID, descriptor: dict) -> None:
+        """Record a page on the run's ``blocked_pending`` so it can be auto-retried
+        (small fraction) or retried manually. A single row-locked statement — safe
+        under the concurrent webhook path — deduped by url and capped (see
+        _BLOCKED_PENDING_CAP). The caller commits."""
+        # Anything that isn't a JSON array — SQL NULL, but also a JSON null
+        # (what a plain JSONB column wrote for Python None) or any other
+        # scalar — starts a fresh list. That test comes FIRST, in its own
+        # WHEN: CASE branches are tried in order, whereas Postgres doesn't
+        # promise to short-circuit AND, so guarding jsonb_array_length with
+        # "is array AND ..." could still evaluate it on a scalar and raise
+        # "cannot get array length of a scalar" — the error that silently
+        # dropped the pages of every blocked-page retry.
+        await db.execute(
+            text(
+                "UPDATE extraction_runs SET blocked_pending = CASE "
+                "  WHEN jsonb_typeof(blocked_pending) IS DISTINCT FROM 'array' "
+                "    THEN CAST(:item AS jsonb) "
+                "  WHEN blocked_pending @> CAST(:urlkey AS jsonb) THEN blocked_pending "
+                "  WHEN jsonb_array_length(blocked_pending) >= :cap THEN blocked_pending "
+                "  ELSE blocked_pending || CAST(:item AS jsonb) "
+                "END "
+                "WHERE id = :rid"
+            ),
+            {
+                "urlkey": json.dumps([{"url": descriptor["url"]}]),
+                "item": json.dumps([descriptor]),
+                "cap": _BLOCKED_PENDING_CAP,
+                "rid": run_id,
+            },
+        )
+
+    async def _note_unread(
+        self, db: AsyncSession, source_id: uuid.UUID, run_id: uuid.UUID,
+        url: str, entry: dict, *, rendered: bool,
+    ) -> None:
+        """List a page that yielded no content for retry, when that is worth a
+        warning: a live article for it exists (it would silently go stale), or it
+        was *rendered* on the source's own host (an empty render is usually
+        transient). Everything else is a TOC link that never was documentation —
+        a video, a status page, a help-system stub — and stays in the log only,
+        or ~25 healthy sources would warn on every run. Never raises: failing to
+        list a page must not end the run."""
+        try:
+            stored = (await db.execute(
+                select(Article.id).where(
+                    Article.source_id == source_id,
+                    Article.topic_key == (entry.get("topic_key") or url),
+                    Article.removed_at.is_(None),
+                )
+            )).first() is not None
+            if not stored:
+                if not rendered:
+                    return
+                base_url = (await db.execute(
+                    select(DocumentationSource.base_url)
+                    .where(DocumentationSource.id == source_id)
+                )).scalar_one()
+                if urlparse(url).netloc.lower() != urlparse(base_url).netloc.lower():
+                    return
+            toc_entry_id = entry.get("toc_entry_id")
+            descriptor = {
+                "url": url,
+                "title": entry.get("title"),
+                "toc_entry_id": str(toc_entry_id) if toc_entry_id else None,
+                "sort_order": entry.get("sort_order", 0),
+                "topic_key": entry.get("topic_key"),
+                "reason": "unread",
+            }
+            # What the scrape needs beyond the URL to read the same page again.
+            for key in ("content_url", "content_selector"):
+                if entry.get(key):
+                    descriptor[key] = entry[key]
+            await self._append_pending(db, run_id, descriptor)
+            await db.commit()
+        except Exception as exc:
+            logger.warning("Failed to list unread page %s: %s", url, exc)
+            await db.rollback()
+
     async def process_article_result(
         self,
         db: AsyncSession,
@@ -1190,45 +1283,17 @@ class FirecrawlService:
                 "Bot-protection/interstitial page from %s (len=%d) — not storing",
                 url, len(markdown_content),
             )
-            # Record the blocked page on the run so it can be auto-retried (small
-            # fraction) or retried manually. The append is a single row-locked
-            # statement — safe under the concurrent webhook path — deduped by url
-            # and capped (see _BLOCKED_PENDING_CAP).
-            descriptor = {
+            await db.execute(
+                update(ExtractionRun).where(ExtractionRun.id == run_id)
+                .values(error_message=_BLOCKED_MSG)
+            )
+            await self._append_pending(db, run_id, {
                 "url": url,
                 "title": title,
                 "toc_entry_id": str(toc_entry_id) if toc_entry_id else None,
                 "sort_order": sort_order,
                 "topic_key": topic_key,
-            }
-            # Anything that isn't a JSON array — SQL NULL, but also a JSON null
-            # (what a plain JSONB column wrote for Python None) or any other
-            # scalar — starts a fresh list. That test comes FIRST, in its own
-            # WHEN: CASE branches are tried in order, whereas Postgres doesn't
-            # promise to short-circuit AND, so guarding jsonb_array_length with
-            # "is array AND ..." could still evaluate it on a scalar and raise
-            # "cannot get array length of a scalar" — the error that silently
-            # dropped the pages of every blocked-page retry.
-            await db.execute(
-                text(
-                    "UPDATE extraction_runs SET error_message = :msg, "
-                    "blocked_pending = CASE "
-                    "  WHEN jsonb_typeof(blocked_pending) IS DISTINCT FROM 'array' "
-                    "    THEN CAST(:item AS jsonb) "
-                    "  WHEN blocked_pending @> CAST(:urlkey AS jsonb) THEN blocked_pending "
-                    "  WHEN jsonb_array_length(blocked_pending) >= :cap THEN blocked_pending "
-                    "  ELSE blocked_pending || CAST(:item AS jsonb) "
-                    "END "
-                    "WHERE id = :rid"
-                ),
-                {
-                    "msg": _BLOCKED_MSG,
-                    "urlkey": json.dumps([{"url": url}]),
-                    "item": json.dumps([descriptor]),
-                    "cap": _BLOCKED_PENDING_CAP,
-                    "rid": run_id,
-                },
-            )
+            })
             await db.commit()
             return "blocked"
 
@@ -1807,6 +1872,7 @@ class FirecrawlService:
                 rendered = await asyncio.gather(*(_render(u, e) for u, e in chunk))
                 for (url, entry), data in zip(chunk, rendered):
                     if not data:
+                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                         continue
                     html = data.get("contentHtml") or ""
                     md = html_to_markdown(html) if html else (data.get("contentText") or "").strip()
@@ -1845,6 +1911,8 @@ class FirecrawlService:
                                 await db.rollback()
                         else:
                             logger.warning("Empty content from %s — skipping", url)
+                            await self._note_unread(
+                                db, source_id, run_id, url, entry, rendered=True)
                         continue
                     try:
                         await self.process_article_result(
@@ -1873,6 +1941,7 @@ class FirecrawlService:
         profile,
         checkpoint,
         auth_cookies: list[dict] | None = None,
+        known_failures: bool = False,
     ) -> None:
         """Content scrape for statically-served platforms (``content_engine ==
         "raw_http"``, e.g. frame-based Flare WebHelp).
@@ -1899,6 +1968,10 @@ class FirecrawlService:
         scope (``raw_http_max_failure_rate``, once ``raw_http_min_attempts`` are
         tried), the run is failed loudly (``RawContentScrapeError``) rather than
         completing with a silently-partial doc set.
+
+        ``known_failures`` marks a re-read of pages that already failed: their
+        failing again says nothing about the site or the session, so the
+        failure-rate and expired-session guards stand down.
         """
         from app.services.html_to_md import html_to_markdown
 
@@ -1979,6 +2052,9 @@ class FirecrawlService:
                 except Exception as exc:
                     logger.warning("Could not open a session at %s: %s", src.base_url, exc)
 
+        # Fetched URLs the site says don't exist; retrying those can't help.
+        gone: set[str] = set()
+
         async def _fetch(url: str) -> tuple[str | None, httpx.Cookies]:
             # The page's anonymous session (cookies its redirect chain set) — its
             # images are fetched inside it, as a browser would.
@@ -1992,6 +2068,9 @@ class FirecrawlService:
                 ), session
             except Exception as exc:  # network / HTTP error — skip this page
                 logger.warning("Raw fetch failed for %s: %s", url, exc)
+                if (isinstance(exc, httpx.HTTPStatusError)
+                        and exc.response.status_code in (404, 410)):
+                    gone.add(url)
                 return None, session
 
         for i in range(0, len(pending), chunk_size):
@@ -2009,19 +2088,23 @@ class FirecrawlService:
             for (url, entry), (raw, page_session) in zip(chunk, fetched):
                 attempted += 1
                 ok = False
+                unread = False
                 if not raw:
                     failed += 1
+                    unread = (entry.get("content_url") or url) not in gone
                 else:
                     toc_fragment = _extract_fragment(raw, frag_selector) if frag_selector else None
                     body_html = extract_body(raw, url)
                     if not body_html:
                         logger.warning("No content body found at %s — skipping", url)
                         failed += 1
+                        unread = True
                     else:
                         md = html_to_markdown(body_html)
                         if not md:
                             logger.warning("Empty content from %s — skipping", url)
                             failed += 1
+                            unread = True
                         elif realm is not None and is_auth_wall(md):
                             # A logged-out teaser served as a 200 (docs.rubrik.com:
                             # "This topic is available only after you log in.").
@@ -2055,6 +2138,8 @@ class FirecrawlService:
                                 logger.warning("Failed to process %s — skipping: %s", url, exc)
                                 await db.rollback()
                                 failed += 1
+                if unread:
+                    await self._note_unread(db, source_id, run_id, url, entry, rendered=False)
                 if ok:
                     consecutive_failures = 0
                     done_urls.append(url)
@@ -2069,7 +2154,8 @@ class FirecrawlService:
 
             # Authenticated source failing many pages in a row → session died.
             # Pause promptly for re-auth rather than churning the remaining pages.
-            if realm is not None and consecutive_failures >= _RAW_HTTP_AUTH_FAIL_STREAK:
+            if (realm is not None and not known_failures
+                    and consecutive_failures >= _RAW_HTTP_AUTH_FAIL_STREAK):
                 logger.warning(
                     "raw_http: %d consecutive failures on authenticated source %s "
                     "— pausing for re-auth", consecutive_failures, source_id,
@@ -2082,7 +2168,7 @@ class FirecrawlService:
         # Fallback guard: a run that mostly failed but didn't trip the streak
         # check above — for an authenticated source treat it as an expired
         # session (pause + notify), otherwise fail loudly.
-        if _raw_failure_exceeded(attempted, failed):
+        if not known_failures and _raw_failure_exceeded(attempted, failed):
             if _is_auth_expiry(realm):
                 await _pause_for_expiry(db, src, realm, run_id)
             raise RawContentScrapeError(
@@ -2168,7 +2254,7 @@ class FirecrawlService:
                         )
                     else:
                         logger.info("[%d/%d] Processing: %s", completed, total, url)
-                    await self.process_article_result(
+                    outcome = await self.process_article_result(
                         db=db,
                         source_id=source_id,
                         run_id=run_id,
@@ -2182,9 +2268,13 @@ class FirecrawlService:
                         change_status=change_status,
                         diff_text=diff_text,
                     )
+                    if outcome == "empty":
+                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                 except Exception as exc:
                     logger.warning("Failed to process %s — skipping: %s", url, exc)
                     await db.rollback()
+                    if not markdown.strip():  # the re-scrape failed, not the storing
+                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                 finally:
                     processed_urls.add(url)
 
@@ -2212,11 +2302,12 @@ class FirecrawlService:
             for url in missing:
                 entry = url_to_entry[url]
                 logger.info("Individual retry: %s", url)
+                markdown = ""
                 try:
                     markdown, html, change_status, diff_text = await self._scrape_article_with_retry(
                         url, tag=batch_tag, content_config=content_config
                     )
-                    await self.process_article_result(
+                    outcome = await self.process_article_result(
                         db=db,
                         source_id=source_id,
                         run_id=run_id,
@@ -2230,8 +2321,12 @@ class FirecrawlService:
                         change_status=change_status,
                         diff_text=diff_text,
                     )
+                    if outcome == "empty":
+                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                 except Exception as exc:
                     logger.warning("Individual retry failed for %s: %s", url, exc)
+                    if not markdown.strip():
+                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
 
     async def _root_is_auth_wall(
         self, url: str, auth_cookies: list, user_agent: str | None,
@@ -2712,6 +2807,8 @@ class FirecrawlService:
                 "toc_entry_id": uuid.UUID(tid) if tid else None,
                 "sort_order": it.get("sort_order", 0),
                 "topic_key": it.get("topic_key"),
+                "content_url": it.get("content_url"),
+                "content_selector": it.get("content_selector"),
             }
         if not url_to_entry:
             return
@@ -2719,7 +2816,7 @@ class FirecrawlService:
         if path == "raw_http":
             await self._scrape_via_raw_http(
                 db, source.id, run_pk, url_to_entry, profile, ckpt,
-                auth_cookies=auth_cookies,
+                auth_cookies=auth_cookies, known_failures=True,
             )
         elif path == "browserless":
             spec_fn = getattr(profile, "browserless_content_spec", None)
@@ -2764,6 +2861,7 @@ class FirecrawlService:
         run_pk = run.id
 
         items = _dedup_blocked(run.blocked_pending)
+        retry_ok = True
 
         auth_state: dict | None = None
         if source.auth_realm_id is not None:
@@ -2804,27 +2902,31 @@ class FirecrawlService:
                     auth_cookies, auth_state,
                 )
             except Exception:
+                retry_ok = False
                 logger.exception("Blocked-page retry scrape failed for run %s", run_pk)
                 await db.rollback()
 
         run = (await db.execute(
             select(ExtractionRun).where(ExtractionRun.id == run_pk)
         )).scalar_one()
-        remaining = _dedup_blocked(run.blocked_pending)
+        # A pass that errored before recording anything read nothing: keep the
+        # whole list instead of reporting every page as recovered.
+        remaining = _dedup_blocked(
+            run.blocked_pending if retry_ok or run.blocked_pending else items)
         run.status = RunStatus.COMPLETED
         run.completed_at = now
         if remaining:
-            run.error_message = _BLOCKED_MSG
+            run.error_message = _pending_message(remaining)
             run.blocked_pending = remaining
         else:
             run.blocked_pending = None
-            if run.error_message == _BLOCKED_MSG:
+            if run.error_message in (_BLOCKED_MSG, _UNREAD_MSG):
                 run.error_message = None
         source.status = SourceStatus.COMPLETED
         source.last_extracted_at = now
         await db.flush()
         logger.info(
-            "retry_blocked run %s: %d requested, %d still blocked",
+            "retry_blocked run %s: %d requested, %d still not read",
             run_pk, len(items), len(remaining),
         )
         webhook_dispatcher.finish_run(run_id)
@@ -3292,6 +3394,12 @@ class FirecrawlService:
                 _resolve_content_engine(source, profile),
                 getattr(profile, "render_engine", None),
             )
+            # A resumed run re-reads every page it hasn't stored on these two
+            # paths, so what an earlier attempt listed is out of date (a batch
+            # chunk is checkpointed whole, so there the list must survive).
+            if path != "firecrawl" and run.blocked_pending:
+                run.blocked_pending = None
+                await db.commit()
             if path == "raw_http":
                 # Statically-served content: fetch each page verbatim (no JS) and
                 # scope the body ourselves. A JS-rendering scrape would capture
@@ -3477,7 +3585,7 @@ class FirecrawlService:
             max_pct = settings.blocked_retry_max_pct
             if _should_auto_retry_blocked(len(blocked), total, max_pct):
                 logger.info(
-                    "Auto-retrying %d blocked page(s) (%.2f%% of %d ≤ %.1f%% threshold)",
+                    "Auto-retrying %d blocked or unread page(s) (%.2f%% of %d ≤ %.1f%% threshold)",
                     len(blocked), 100.0 * len(blocked) / total, total, max_pct,
                 )
                 run.blocked_pending = None
@@ -3502,7 +3610,7 @@ class FirecrawlService:
                     await db.commit()
             elif blocked and total > 0:
                 logger.info(
-                    "%d blocked page(s) = %.2f%% of %d exceeds %.1f%% threshold — "
+                    "%d blocked or unread page(s) = %.2f%% of %d exceeds %.1f%% threshold — "
                     "leaving for manual retry",
                     len(blocked), 100.0 * len(blocked) / total, total, max_pct,
                 )
@@ -3559,11 +3667,11 @@ class FirecrawlService:
             # remain blocked after the auto-retry; otherwise clear the transient
             # block state so a fully-recovered run reads clean.
             if remaining_blocked:
-                run.error_message = _BLOCKED_MSG
+                run.error_message = _pending_message(remaining_blocked)
                 run.blocked_pending = remaining_blocked
             else:
                 run.blocked_pending = None
-                if err == _BLOCKED_MSG:
+                if err in (_BLOCKED_MSG, _UNREAD_MSG):
                     run.error_message = None
             source.status = SourceStatus.COMPLETED
             source.last_extracted_at = now

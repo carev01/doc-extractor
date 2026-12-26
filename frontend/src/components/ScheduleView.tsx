@@ -61,7 +61,7 @@ function Outcome({ l }: { l: ScheduleLatest }) {
     case "warn":
       icon = "⚠";
       color = "var(--amber)";
-      text = l.blocked > 0 ? `${l.blocked} blocked page${l.blocked === 1 ? "" : "s"}` : "completed with warnings";
+      text = l.blocked > 0 ? `${l.blocked} missed page${l.blocked === 1 ? "" : "s"}` : "completed with warnings";
       break;
     case "failed":
       icon = "⚠";

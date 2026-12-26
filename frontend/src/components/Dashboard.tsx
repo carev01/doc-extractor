@@ -31,7 +31,7 @@ const FLAG_LABELS: Record<Flag, string> = {
   failed: "Failed",
   "enrichment-backlog": "Enrichment backlog",
   "escalation-warning": "Escalation warning",
-  "blocked-warning": "Blocked pages",
+  "blocked-warning": "Missed pages",
   running: "Running",
 };
 
@@ -52,7 +52,7 @@ const SORT_COLUMNS: { key: string; label: string }[] = [
   { key: "last_run", label: "Last run" },
   { key: "pending", label: "Img pending" },
   { key: "escalation", label: "Escalation" },
-  { key: "blocked", label: "Blocked" },
+  { key: "blocked", label: "Missed" },
 ];
 
 function FacetSelect({
@@ -272,7 +272,7 @@ export default function Dashboard({
     },
     {
       id: "blocked",
-      label: "Blocked pages",
+      label: "Missed pages",
       count: agg.blocked_sources_with_warning,
       cls: "bad",
     },
