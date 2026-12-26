@@ -412,6 +412,27 @@ async def _pause_for_expiry(db, src, realm, run_id) -> None:
     raise RunControlSignal("pause")
 
 
+def _no_nul(value: str | None) -> str | None:
+    """*value* without NUL characters, which a Postgres text column refuses.
+    Some vendors serve stray ones in otherwise fine pages (Portworx around a
+    footnote's back arrow, Barracuda before a no-break space)."""
+    return value.replace("\x00", "") if value else value
+
+
+def _alt_for_column(alt: str | None) -> str | None:
+    """Alt text cut to what ``article_images.alt_text`` holds. Only the image row
+    is shortened; the article's markdown keeps the full text."""
+    return alt[:ArticleImage.alt_text.type.length] if alt else alt
+
+
+def _source_pace(source, name: str, default):
+    """A raw-HTTP pacing value: the source's own ``profile_config[name]`` when it
+    is set (one host behind a shared profile can be stricter than the rest),
+    else *default*, the profile's."""
+    value = (getattr(source, "profile_config", None) or {}).get(name)
+    return default if value is None else value
+
+
 def _resolve_content_engine(source, profile) -> str | None:
     """Resolve the content-scraping engine for a source.
 
@@ -1170,13 +1191,14 @@ class FirecrawlService:
         self, db: AsyncSession, source_id: uuid.UUID, run_id: uuid.UUID,
         url: str, entry: dict, *, rendered: bool,
     ) -> None:
-        """List a page that yielded no content for retry, when that is worth a
-        warning: a live article for it exists (it would silently go stale), or it
-        was *rendered* on the source's own host (an empty render is usually
-        transient). Everything else is a TOC link that never was documentation —
-        a video, a status page, a help-system stub — and stays in the log only,
-        or ~25 healthy sources would warn on every run. Never raises: failing to
-        list a page must not end the run."""
+        """List a page that yielded no content, or failed to store, for retry —
+        when that is worth a warning: a live article for it exists (it would
+        silently go stale), or it was *rendered* on the source's own host (an
+        empty render is usually transient; a page that had content but failed to
+        store passes ``rendered=True`` too). Everything else is a TOC link that
+        never was documentation — a video, a status page, a help-system stub —
+        and stays in the log only, or ~25 healthy sources would warn on every
+        run. Never raises: failing to list a page must not end the run."""
         try:
             stored = (await db.execute(
                 select(Article.id).where(
@@ -1264,6 +1286,10 @@ class FirecrawlService:
         for articles that haven't actually changed since the last extraction.
         """
         match_key = topic_key or url
+        markdown_content = _no_nul(markdown_content)
+        doc_html, page_html = _no_nul(doc_html), _no_nul(page_html)
+        toc_fragment, diff_text = _no_nul(toc_fragment), _no_nul(diff_text)
+        title = _no_nul(title)
 
         if not markdown_content.strip():
             logger.warning("Empty content from %s — skipping", url)
@@ -1563,7 +1589,7 @@ class FirecrawlService:
                         db.add(ArticleImage(
                             article_id=article.id, original_url="data:image",
                             local_filename=fn, local_path=served_url,
-                            alt_text=img.get("alt", ""), sort_order=j,
+                            alt_text=_alt_for_column(img.get("alt", "")), sort_order=j,
                             file_size_bytes=_saved_image_size(article_img_dir, fn),
                         ))
                         markdown_content = markdown_content.replace(src, served_url)
@@ -1597,7 +1623,7 @@ class FirecrawlService:
                         original_url=full_src,
                         local_filename=local_filename,
                         local_path=served_url,
-                        alt_text=alt,
+                        alt_text=_alt_for_column(alt),
                         sort_order=j,
                         file_size_bytes=_saved_image_size(
                             article_img_dir, local_filename),
@@ -1646,7 +1672,7 @@ class FirecrawlService:
                     original_url=f"pdf:{img.filename}",
                     local_filename=img.filename,
                     local_path=served_url,
-                    alt_text=img.alt or None,
+                    alt_text=_alt_for_column(img.alt or None),
                     file_size_bytes=len(img.data),
                     sort_order=i,
                 ))
@@ -1928,6 +1954,7 @@ class FirecrawlService:
                     except Exception as exc:
                         logger.warning("Failed to process %s — skipping: %s", url, exc)
                         await db.rollback()
+                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                 logger.info("Browserless content: %d/%d processed", completed, total)
         finally:
             await client.aclose()
@@ -2011,9 +2038,12 @@ class FirecrawlService:
             )
             await db.commit()
 
+        src = await db.get(DocumentationSource, source_id)
         chunk_size, request_delay = _realm_pace(
-            getattr(profile, "raw_http_concurrency", settings.raw_http_concurrency),
-            float(getattr(profile, "raw_http_request_delay", 0) or 0),
+            int(_source_pace(src, "raw_http_concurrency", getattr(
+                profile, "raw_http_concurrency", settings.raw_http_concurrency))),
+            float(_source_pace(src, "raw_http_request_delay", getattr(
+                profile, "raw_http_request_delay", 0)) or 0),
             authenticated=bool(auth_cookies),
         )
         retry_statuses = getattr(profile, "raw_http_retry_statuses", None)
@@ -2028,7 +2058,6 @@ class FirecrawlService:
         # Prompt auth-expiry detection (see _pause_for_expiry): a streak of
         # failures on an authenticated source means the session died — pause now
         # instead of churning the rest, and never checkpoint a failed page.
-        src = await db.get(DocumentationSource, source_id)
         realm = (
             await db.get(AuthRealm, src.auth_realm_id)
             if src is not None and src.auth_realm_id is not None
@@ -2138,6 +2167,8 @@ class FirecrawlService:
                                 logger.warning("Failed to process %s — skipping: %s", url, exc)
                                 await db.rollback()
                                 failed += 1
+                                await self._note_unread(
+                                    db, source_id, run_id, url, entry, rendered=True)
                 if unread:
                     await self._note_unread(db, source_id, run_id, url, entry, rendered=False)
                 if ok:
@@ -2273,8 +2304,7 @@ class FirecrawlService:
                 except Exception as exc:
                     logger.warning("Failed to process %s — skipping: %s", url, exc)
                     await db.rollback()
-                    if not markdown.strip():  # the re-scrape failed, not the storing
-                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
+                    await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                 finally:
                     processed_urls.add(url)
 
@@ -2302,7 +2332,6 @@ class FirecrawlService:
             for url in missing:
                 entry = url_to_entry[url]
                 logger.info("Individual retry: %s", url)
-                markdown = ""
                 try:
                     markdown, html, change_status, diff_text = await self._scrape_article_with_retry(
                         url, tag=batch_tag, content_config=content_config
@@ -2325,8 +2354,8 @@ class FirecrawlService:
                         await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
                 except Exception as exc:
                     logger.warning("Individual retry failed for %s: %s", url, exc)
-                    if not markdown.strip():
-                        await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
+                    await db.rollback()
+                    await self._note_unread(db, source_id, run_id, url, entry, rendered=True)
 
     async def _root_is_auth_wall(
         self, url: str, auth_cookies: list, user_agent: str | None,
