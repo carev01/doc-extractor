@@ -118,8 +118,9 @@ class ExtractionRun(Base):
     escalation_pending: Mapped[list | None] = mapped_column(
         JSONB(none_as_null=True), nullable=True
     )
-    # Pages that tripped bot protection (Akamai/Cloudflare) and were not stored
-    # this run: a list of {url, title, toc_entry_id, sort_order, topic_key}.
+    # Pages that tripped bot protection (Akamai/Cloudflare) or yielded no content
+    # (``reason: "unread"``, see _note_unread) and were not stored this run: a
+    # list of {url, title, toc_entry_id, sort_order, topic_key, reason?, ...}.
     # Accumulated during the content phase; after the optional auto-retry pass,
     # a non-empty list ⇒ the run completed with a bot-protection *warning* (not a
     # clean green) and is eligible for a kind="retry_blocked" retry. NULL/empty ⇒

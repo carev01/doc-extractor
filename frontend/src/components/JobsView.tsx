@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { ExtractionRun, ExportJobItem, JobRunItem } from "../types";
+import type { ExtractionRun, ExportJobItem, JobRunItem, MissedPage } from "../types";
 import {
   listRuns,
   getRunStatus,
@@ -479,13 +479,13 @@ function RunDetail({ run, onBack }: { run: ExtractionRun; onBack: () => void }) 
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState("");
-  const [blockedPages, setBlockedPages] = useState<{ url: string; title: string | null }[]>([]);
+  const [blockedPages, setBlockedPages] = useState<MissedPage[]>([]);
   const [showBlocked, setShowBlocked] = useState(false);
   const logBoxRef = useRef<HTMLPreElement | null>(null);
   const isActive = ACTIVE.has(run.status);
 
   // The all-runs listing carries only blocked_count; fetch the single-run detail
-  // to get the actual blocked-page list (url + title) when there is one.
+  // to get the actual missed-page list (url + title) when there is one.
   useEffect(() => {
     if (!run.blocked_warning) return;
     let cancelled = false;
@@ -514,7 +514,7 @@ function RunDetail({ run, onBack }: { run: ExtractionRun; onBack: () => void }) 
       await retryBlocked(run.id);
       onBack(); // a new "retry_blocked" run is now queued; the list will show it
     } catch (e) {
-      setRetryError(apiError(e, "Failed to queue blocked-page retry"));
+      setRetryError(apiError(e, "Failed to queue missed-page retry"));
       setRetrying(false);
     }
   };
@@ -613,12 +613,15 @@ function RunDetail({ run, onBack }: { run: ExtractionRun; onBack: () => void }) 
           )}
           {run.status === "completed" && run.blocked_warning && (
             <div className="warning-box" style={{ marginTop: "0.8rem" }}>
-              <strong>⚠ {run.blocked_count} page(s) blocked by bot protection.</strong>{" "}
-              These pages couldn't be scraped because the site's bot protection
-              blocked the request; the rest of the document was extracted normally.
-              Small blocks (≤5% of pages) are retried automatically at the end of a
-              run — a larger block like this usually means the source needs a
-              warm-up/stealth profile, so a plain retry may not clear it.
+              <strong>⚠ {run.blocked_count} page(s) could not be read.</strong>{" "}
+              The rest of the document was extracted normally, and any earlier copy
+              of these pages is kept. When only a few pages are missed, the run
+              already tries them again before it finishes.
+              {blockedPages.some((p) => p.reason === "blocked") && (
+                <> The site's bot protection blocked{" "}
+                {blockedPages.filter((p) => p.reason === "blocked").length} of them;
+                if a retry doesn't clear those, the source needs a warm-up profile.</>
+              )}
               {blockedPages.length > 0 && (
                 <div style={{ marginTop: "0.5rem" }}>
                   <button
@@ -626,7 +629,7 @@ function RunDetail({ run, onBack }: { run: ExtractionRun; onBack: () => void }) 
                     className="link-btn"
                     onClick={() => setShowBlocked((v) => !v)}
                   >
-                    {showBlocked ? "▾" : "▸"} {showBlocked ? "Hide" : "Show"} blocked pages ({blockedPages.length})
+                    {showBlocked ? "▾" : "▸"} {showBlocked ? "Hide" : "Show"} missed pages ({blockedPages.length})
                   </button>
                   {showBlocked && (
                     <ul className="blocked-list">
@@ -648,7 +651,7 @@ function RunDetail({ run, onBack }: { run: ExtractionRun; onBack: () => void }) 
                   disabled={retrying}
                   onClick={handleRetryBlocked}
                 >
-                  {retrying ? "Queuing…" : "Retry blocked pages"}
+                  {retrying ? "Queuing…" : "Retry missed pages"}
                 </button>
               </div>
               {retryError && <div className="error" style={{ marginTop: "0.5rem" }}>{retryError}</div>}

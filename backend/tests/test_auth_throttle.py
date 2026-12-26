@@ -142,6 +142,7 @@ async def test_authenticated_browserless_renders_one_page_at_a_time(monkeypatch,
 
     monkeypatch.setattr(browserless_mod.browserless_client, "render", fake_render)
     monkeypatch.setattr(FirecrawlService, "_raise_if_controlled", no_control)
+    monkeypatch.setattr(FirecrawlService, "_note_unread", no_control)  # needs a real DB
 
     pages = [f"https://docs.example.com/p/{i}" for i in range(4)]
     await firecrawl_service._scrape_via_browserless(

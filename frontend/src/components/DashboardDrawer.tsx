@@ -107,7 +107,7 @@ export default function DashboardDrawer({ row, onClose, onAction, onOpenFull }: 
       setBlockedMsg({ text: "Blocked-page retry queued", ok: true });
       onAction();
     } catch (e) {
-      setBlockedMsg({ text: apiError(e, "Failed to queue blocked-page retry"), ok: false });
+      setBlockedMsg({ text: apiError(e, "Failed to queue missed-page retry"), ok: false });
     } finally {
       setRetryingBlocked(false);
     }
@@ -198,8 +198,8 @@ export default function DashboardDrawer({ row, onClose, onAction, onOpenFull }: 
 
           {showBlocked && (
             <section className="drawer-section">
-              <h3>Blocked pages</h3>
-              <p className="sub">{row.blocked.pending_count} page(s) blocked</p>
+              <h3>Missed pages</h3>
+              <p className="sub">{row.blocked.pending_count} page(s) could not be read</p>
               {blockedMsg && <p className={blockedMsg.ok ? "sub run-done" : "error"}>{blockedMsg.text}</p>}
               <button
                 className="btn-secondary-sm"
@@ -207,7 +207,7 @@ export default function DashboardDrawer({ row, onClose, onAction, onOpenFull }: 
                 disabled={row.active_run || retryingBlocked}
                 onClick={handleRetryBlocked}
               >
-                {retryingBlocked ? "Queuing…" : "Retry blocked pages"}
+                {retryingBlocked ? "Queuing…" : "Retry missed pages"}
               </button>
             </section>
           )}
