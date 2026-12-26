@@ -120,6 +120,22 @@ async def test_public_raw_http_keeps_its_profile_pace(monkeypatch, sleeps, pacin
 
 
 @pytest.mark.asyncio
+async def test_a_source_can_set_its_own_pace(monkeypatch, sleeps, pacing):
+    """One strict host behind a shared profile is slowed on its row alone."""
+    class _Row:
+        auth_realm_id = None
+        profile_config = {"raw_http_concurrency": 2, "raw_http_request_delay": 0.5}
+
+    async def get(self, *a, **k):
+        return _Row()
+    monkeypatch.setattr(_FakeDB, "get", get)
+    flight = await _run_raw(monkeypatch, None)
+
+    assert flight.peak == 2
+    assert sleeps.count(0.5) == 6
+
+
+@pytest.mark.asyncio
 async def test_a_slower_profile_delay_wins_over_the_auth_default(monkeypatch, sleeps, pacing):
     monkeypatch.setattr(_FastProfile, "raw_http_request_delay", 3.0)
     await _run_raw(monkeypatch, _COOKIES)

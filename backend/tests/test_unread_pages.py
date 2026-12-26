@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -48,6 +48,12 @@ async def db():
     await engine.dispose()
 
 
+def _patch(monkeypatch, obj, name, value):
+    """Shadow a method on a shared singleton. ``monkeypatch.setattr`` would undo by
+    *setting* the old bound method on the instance, hiding later class patches."""
+    monkeypatch.setitem(vars(obj), name, value)
+
+
 async def _seed(db, realm=False):
     v = Vendor(name="V"); db.add(v); await db.flush()
     p = Product(vendor_id=v.id, name="P"); db.add(p); await db.flush()
@@ -76,8 +82,9 @@ def _entries(*urls):
 
 
 async def _pending(db, run):
+    run_id = inspect(run).identity[0]   # a rollback may have expired the instance
     items = (await db.execute(
-        select(ExtractionRun.blocked_pending).where(ExtractionRun.id == run.id)
+        select(ExtractionRun.blocked_pending).where(ExtractionRun.id == run_id)
     )).scalar_one()
     return {i["url"]: i.get("reason") for i in items or []}
 
@@ -88,7 +95,7 @@ async def _browserless(db, src, run, monkeypatch, results):
         if isinstance(out, Exception):
             raise out
         return {"innerHtml": out, "title": "", "bodyText": ""}
-    monkeypatch.setattr(browserless_mod.browserless_client, "warmup_render", render)
+    _patch(monkeypatch, browserless_mod.browserless_client, "warmup_render", render)
     await svc._scrape_via_browserless(
         db, src.id, run.id, _entries(*results), content_spec={"selector": "main"})
 
@@ -108,7 +115,7 @@ async def _raw(db, src, run, monkeypatch, results, **kw):
             req = httpx.Request("GET", url)
             raise httpx.HTTPStatusError(str(out), request=req, response=httpx.Response(out, request=req))
         return out
-    monkeypatch.setattr(svc, "fetch_raw", fetch_raw)
+    _patch(monkeypatch, svc, "fetch_raw", fetch_raw)
     await svc._scrape_via_raw_http(
         db, src.id, run.id, _entries(*results), _Raw(), _NullCheckpoint(), **kw)
 
@@ -156,10 +163,10 @@ async def test_an_empty_batch_page_is_listed(db, monkeypatch):
     async def down(url, **kw):
         raise httpx.ReadTimeout("slow")
 
-    monkeypatch.setattr(svc, "_get_batch_status", status)
-    monkeypatch.setattr(svc, "_scrape_article", empty)
-    monkeypatch.setattr(svc, "_scrape_article_with_retry", down)   # c was dropped by the batch
-    monkeypatch.setattr(svc, "EMPTY_CONTENT_RETRY_DELAY", 0)
+    _patch(monkeypatch, svc, "_get_batch_status", status)
+    _patch(monkeypatch, svc, "_scrape_article", empty)
+    _patch(monkeypatch, svc, "_scrape_article_with_retry", down)   # c was dropped by the batch
+    _patch(monkeypatch, svc, "EMPTY_CONTENT_RETRY_DELAY", 0)
     await svc._poll_batch_and_process(db, src.id, run.id, _entries(a, b, c), "job")
     assert await _pending(db, run) == {a: "unread", c: "unread"}
 
@@ -175,7 +182,7 @@ async def test_rereading_known_failures_never_expires_the_session(db, monkeypatc
 
     async def fetch_raw(url, **_):
         return "<div></div>"
-    monkeypatch.setattr(svc, "fetch_raw", fetch_raw)
+    _patch(monkeypatch, svc, "fetch_raw", fetch_raw)
     items = [{"url": u, "title": "T", "toc_entry_id": None, "sort_order": 0, "topic_key": u}
              for u in urls]
     await svc._rescrape_blocked(db, src, run.id, items, _Raw(), None, "raw_http", [], None)
@@ -202,9 +209,9 @@ async def test_a_retry_that_errors_out_keeps_its_list(db, monkeypatch):
 
     async def boom(*a, **k):
         raise RuntimeError("scraper down")
-    monkeypatch.setattr(svc, "_check_available", ok)
-    monkeypatch.setattr(svc, "_resolve_profile", ok)
-    monkeypatch.setattr(svc, "_rescrape_blocked", boom)
+    _patch(monkeypatch, svc, "_check_available", ok)
+    _patch(monkeypatch, svc, "_resolve_profile", ok)
+    _patch(monkeypatch, svc, "_rescrape_blocked", boom)
     done = await svc.retry_blocked_run(db, src.id, run.id)
     assert [i["url"] for i in done.blocked_pending] == [BASE + "/a"]
     assert done.error_message == _UNREAD_MSG
