@@ -19,6 +19,74 @@ It must offer an API to enable programmatic consumption of the content.
 - Firecrawl api available at http://firecrawl.k3s.home.lan (no API Key required)
 - Firecrawl is wired internally to a browserless.io local instance that enhances its playwright engine with browserless' stealth capabilities
 
+## Working rules
+
+Set by the owner, or learned the hard way. They apply to every session.
+
+**Production and shared services**
+- During an active extraction, send **no** extra Firecrawl/Browserless requests: no crawls, no test scrapes. Both share one small Browserless pool, and such tests have taken it down mid-run. Check for RUNNING runs first (query below); plain HTTP probes to a vendor are fine at a gentle pace.
+- Destructive DB writes need the owner's explicit authorization. Read-only queries against the live database are always allowed.
+- Wait for running extractions and exports to finish before deploying.
+- Cohesity: never fetch its pages yourself and never add a source that would scrape more of them. Downloading its PDFs is fine; for a page, the owner saves it and uploads it (`page_upload`).
+- Never retry a rejected vendor login; it could lock the account.
+- Never run heavy analysis inside the backend pod (it was OOM-killed once). Export with `COPY` and work locally.
+- Before deleting anything you didn't create, look at what it holds, and ask if that includes something the owner didn't mention.
+
+**Secrets**
+- This repository is public. Never print or commit secrets, cookies or API keys, and check the diff for them before pushing. `helm get values`, `backend/.env` and a printed `settings` object all contain real ones: filter the output. Don't store keys in memory files either.
+
+**Git and PRs**
+- Work on a branch and open a PR; never push to `main` directly. Read the result of the PR checks *before* merging, in a separate step, never in one chained command (PR #287 was merged on a red check that way). A failed `postgres:16` pull is a Docker Hub limit: re-run the job.
+- Run `git status` before discarding work.
+- Before merging a PR that another PR is stacked on, run `gh pr edit <child> --base main`: `--delete-branch` closes the child instead of retargeting it.
+- Keep code and names vendor-neutral (see Key invariants).
+
+**Working style**
+- Make slow work finish sooner: split independent parts and run them in parallel, without overloading the machine and without skipping any test or check.
+- Never wait or kill with `pgrep -f` / `pkill -f`: the pattern matches your own shell, and one such loop hung for 8 hours. Kill by PID, and wait through a background command's completion notice.
+- Find the cause before fixing, and replay real pages through old and new code before shipping a change to scoping or conversion: a changed `content_hash` re-flags the whole corpus.
+- Report to the owner in plain words: what was wrong, what changed, what the result is.
+
+## Operations
+
+The live system is Helm release `docextractor`, namespace `docextractor`, on the homelab k3s cluster (`~/.kube/config` works as is).
+
+```bash
+# SQL on the live database (add </dev/null inside scripts, or -f - < file.sql)
+kubectl exec -i -n docextractor docextractor-postgres-0 -- psql -U docextractor -d docextractor -P pager=off -At -c "..."
+
+# Is anything running?
+#   select (select count(*) from extraction_runs where status='RUNNING')
+#        + (select count(*) from export_jobs where status='RUNNING')
+
+# Run a script against the app's own code and database
+kubectl exec -i -n docextractor deploy/docextractor-backend -c backend -- sh -c 'cd /app && python -' < script.py
+```
+
+Enum values are upper case in the database (`RUNNING`, `COMPLETED`, …). To queue a run from a script, call `app.services.queue.enqueue_run(db, source_id)`; `allow_toc_collapse=True` is the "Extract anyway" override.
+
+**Deploy** (merge, wait for `main`'s CI, which builds images tagged `sha-<7-char commit>`):
+1. Confirm nothing is running.
+2. `helm -n docextractor get values docextractor -o yaml > vals.yaml` in a private temp directory (it holds secrets; delete it afterwards).
+3. Replace the `sha-…` tag, which occurs twice (backend and frontend).
+4. `helm upgrade docextractor deploy/helm/docextractor -n docextractor -f vals.yaml`. Never use `--reuse-values`, which drops new chart defaults. The saved values also override a changed chart default, so check them when a PR changes one.
+5. `kubectl -n docextractor rollout status deploy/docextractor-<name>` for backend, worker, scheduler, frontend and enricher.
+
+A docs-only change needs no deploy.
+
+**A run that won't cancel:** cancelling a RUNNING run only sets `run.control`, and a restarted worker requeues the run. Mark it `CANCELLED` in the database first (with the owner's OK), then restart the worker. Wrap any new long await in `extract_source` in `_await_watching_control`, or cancel stops working there.
+
+**Reading a run:** a `retry_blocked` run always shows a duration of about 0 s, because its completion time is taken before it scrapes. Zerto's Release Notes trip the TOC-collapse guard on every version bump, since each release starts again at one page: re-run with the override.
+
+**Testing locally**
+- Run `/usr/bin/python3 -m pytest` from `backend/`. The database is the Docker container `docextractor-pg` on :5432; `rw-test-pg` on :55432 belongs to something else.
+- Never bind a `kubectl port-forward` to :5432: tests and the alembic CLI would then silently use the production server. Alembic reads `DOCEXTRACTOR_DATABASE_URL_SYNC`, not the async URL; confirm the target with `alembic current`.
+- Never run two suites on one database. To halve the time, run half the files against a second throwaway Postgres (set `DOCEXTRACTOR_DATABASE_URL` and `_SYNC`), with `--basetemp` under `~/.cache` because `/tmp` has a quota; remove both afterwards.
+- Trust pytest's exit code, not a search for "failed" in its output.
+- Many tests replace functions with hand-written doubles. After adding a parameter to `fetch_raw`, `_download_image`, `process_article_result`, `escalate_page` and the like, grep the tests for every double and give it `**_kw`.
+- Patch methods on the `FirecrawlService` class, not the shared `firecrawl_service` instance: undoing an instance patch leaves an attribute that leaks into other tests. If the instance is unavoidable, use `monkeypatch.setitem(vars(obj), …)`.
+- After a rollback every loaded ORM instance is expired; read its id with `inspect(run).identity[0]`.
+
 ## Architecture
 
 Full-stack app: FastAPI backend + React/TypeScript frontend. The two are separate projects under `backend/` and `frontend/`.
