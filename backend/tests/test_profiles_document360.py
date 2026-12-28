@@ -238,6 +238,100 @@ async def test_build_toc_falls_back_to_embedded_nav_when_api_is_unusable():
         assert len(toc) == 7
 
 
+# ── Paged category tree (Document360 site build 2026-12-20 onwards) ──────────
+#
+# get-category-tree now answers 404. The sidebar is read a page at a time from
+# /api/categories/tree-page: flat nodes in tree order, each naming its parent,
+# followed with ``after=<nextCursor>`` while ``hasNext``.
+
+PAGE_API = "https://helpcenter.securiti.ai/api/categories/tree-page"
+
+
+def _node(id_, title, slug=None, parent=None, category_type=0, order=1):
+    n = {"id": id_, "title": title, "categoryType": category_type, "order": order,
+         "documentationType": 1 if category_type == 0 and slug else 0}
+    if slug:
+        n["slug"] = slug
+    if parent:
+        n["parentCategoryId"] = parent
+    return n
+
+
+def _tree_page(items, cursor=None) -> str:
+    return json.dumps({"success": True, "result": {
+        "items": items, "hasNext": cursor is not None, "nextCursor": cursor}})
+
+
+def _paged_raw(root_html: str | None = None) -> dict[str, str]:
+    # The second page continues a category opened on the first.
+    return {
+        ROOT: root_html or _article_index_page(),
+        PAGE_API: _tree_page([
+            _node("c1", "What's New", "whats-new", category_type=2),
+            _node("a1", "What's New in 1.154", "what-s-new-in-1-154", "c1"),
+        ], cursor="djE6+Q=="),
+        PAGE_API + "?after=djE6%2BQ%3D%3D": _tree_page([
+            _node("a2", "What's New in 1.153", "what-s-new-in-1-153", "c1", order=2),
+            _node("c2", "Getting Started", "getting-started", category_type=1, order=2),
+            _node("f1", "Setup", parent="c2"),
+            _node("a3", "Quickstart", "quickstart", "f1"),
+        ]),
+    }
+
+
+_PAGED_TOC = [
+    (0, "What's New", None),
+    (1, "What's New in 1.154", ROOT + "/what-s-new-in-1-154"),
+    (1, "What's New in 1.153", ROOT + "/what-s-new-in-1-153"),
+    (0, "Getting Started", ROOT + "/getting-started"),
+    (1, "Setup", None),
+    (2, "Quickstart", ROOT + "/quickstart"),
+]
+
+
+async def _toc(raw: dict[str, str]):
+    return await Document360Profile().build_toc(ROOT, FakeScraper(html_by_url={}, raw_by_url=raw))
+
+
+@pytest.mark.asyncio
+async def test_build_toc_joins_the_paged_category_tree():
+    assert [(e.level, e.title, e.url) for e in await _toc(_paged_raw())] == _PAGED_TOC
+
+
+@pytest.mark.asyncio
+async def test_paged_tree_asks_for_the_pages_own_version_and_language():
+    root_html = _state_page({"project-primary-data-key": {
+        "project": {"siteApiPath": "kb-api"},
+        "selectedProjectVersion": {"id": "v-1"},
+        "selectedProjectLanguage": {"code": "en"}}})
+    api = "https://helpcenter.securiti.ai/kb-api/categories/tree-page?version-id=v-1&lang=en"
+    toc = await _toc({ROOT: root_html, api: _tree_page([_node("a", "Quickstart", "quickstart")])})
+    assert [e.title for e in toc] == ["Quickstart"]
+
+
+@pytest.mark.asyncio
+async def test_paged_tree_that_stops_halfway_fails_instead_of_returning_part():
+    # Part of the menu would retire every page after the break.
+    second = PAGE_API + "?after=djE6%2BQ%3D%3D"
+    missing = _paged_raw()
+    del missing[second]
+    refused = {**_paged_raw(), second: json.dumps({"success": False})}
+    looping = {**_paged_raw(), second: _tree_page([], cursor="djE6+Q==")}
+    no_cursor = _paged_raw()
+    no_cursor[PAGE_API] = json.dumps({"success": True, "result": {
+        "items": [_node("a", "A", "a")], "hasNext": True, "nextCursor": None}})
+    for raw in (missing, refused, looping, no_cursor):
+        with pytest.raises(Exception):
+            await _toc(raw)
+
+
+@pytest.mark.asyncio
+async def test_paged_tree_keeps_a_node_whose_parent_is_not_listed():
+    raw = {ROOT: _article_index_page(),
+           PAGE_API: _tree_page([_node("a", "Quickstart", "quickstart", parent="gone")])}
+    assert [(e.level, e.title) for e in await _toc(raw)] == [(0, "Quickstart")]
+
+
 def test_backoff_attributes():
     # Gentler concurrency + retry 403 (429/5xx already retried by fetch_raw) so a
     # large Document360 KB survives Cloudflare rate-limiting.

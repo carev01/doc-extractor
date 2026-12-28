@@ -6,11 +6,16 @@ ordered TOC from the site's navigation tree (no per-page crawl) and fetch each
 article body over the fast raw-HTTP path, scoping to the rendered
 ``#articleContent`` container.
 
-The tree comes from the reader app's own sidebar call,
-``GET /<siteApiPath>/document/get-category-tree`` (same session cookies). Older
-reader builds instead embedded it as Angular TransferState JSON in a
-``<script id="serverApp-state" type="application/json">`` tag, which stays the
-fallback. The site build of 2026-11-01 stopped embedding it: the only tree left
+The tree comes from the reader app's own sidebar call (same session cookies),
+which has changed twice; the newest form is tried first and the others stay as
+fallbacks. Since the site build of 2026-12-20 it is
+``GET /<siteApiPath>/categories/tree-page``: flat nodes in tree order, each naming
+its ``parentCategoryId``, a few hundred per page, continued with
+``after=<nextCursor>`` while ``hasNext``. Before that,
+``GET /<siteApiPath>/document/get-category-tree`` returned the whole tree at once
+(it now answers 404). Older reader builds instead embedded it as Angular
+TransferState JSON in a ``<script id="serverApp-state" type="application/json">``
+tag. The site build of 2026-11-01 stopped embedding it: the only tree left
 in the state was the landing article's own index of its siblings, and taking
 that for the nav collapsed Securiti's 2,535-page TOC to 19 entries.
 
@@ -33,7 +38,7 @@ Article URLs are ``<base>/<slug>`` where ``<base>`` is the source root
 
 import json
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlencode, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -44,7 +49,12 @@ from app.services.profiles.base import TocEntry
 # JSON survives inside an HTML <script>. Reverse them before json.loads.
 _ANGULAR_ENTITIES = {"&a;": "&", "&q;": '"', "&s;": "'", "&l;": "<", "&g;": ">"}
 
-# The reader app's sidebar endpoint, relative to the site API path.
+# The reader app's paged sidebar endpoint, relative to the site API path, and a
+# ceiling on its pages (Securiti's 2,915 nodes take 7).
+_TREE_PAGE_PATH = "categories/tree-page"
+_MAX_TREE_PAGES = 500
+
+# The endpoint it replaced, which returned the whole tree in one response.
 _TREE_PATH = "document/get-category-tree?x-versiontype=Knowledgebase"
 
 # State subtrees that look like nav (children carrying categoryType) but are only
@@ -171,9 +181,9 @@ def parse_document360_tree(data, root_url: str) -> list[TocEntry]:
     return out
 
 
-def _tree_api_url(root_url: str, state: dict | None) -> str:
-    """The get-category-tree URL. The reader app rewrites ``/api`` to the
-    project's ``siteApiPath`` on a custom domain (default ``api``)."""
+def _api_url(root_url: str, state: dict | None, path: str) -> str:
+    """A reader API URL. The reader app rewrites ``/api`` to the project's
+    ``siteApiPath`` on a custom domain (default ``api``)."""
     api = "api"
     if state:
         for key in ("project-primary-data-key", "project-info-key"):
@@ -182,7 +192,56 @@ def _tree_api_url(root_url: str, state: dict | None) -> str:
                 api = str(project["siteApiPath"]).strip("/")
                 break
     p = urlparse(root_url)
-    return f"{p.scheme}://{p.netloc}/{api}/{_TREE_PATH}"
+    return f"{p.scheme}://{p.netloc}/{api}/{path}"
+
+
+def _nest(nodes: list[dict]) -> dict:
+    """The nested tree of the flat *nodes* of the paged endpoint. A node whose
+    parent isn't listed goes to the top level rather than being lost."""
+    by_id = {n["id"]: {**n, "children": []} for n in nodes}
+    top: list[dict] = []
+    for node in by_id.values():
+        parent = by_id.get(node.get("parentCategoryId"))
+        (top if parent is None or parent is node else parent["children"]).append(node)
+    return {"children": top}
+
+
+async def _fetch_paged_tree(root_url: str, state: dict | None, scraper) -> dict | None:
+    """The nav tree from the paged endpoint, or None when the site doesn't have
+    it (an older reader build, or a login page in its place).
+
+    Once the first page is in, any failure raises: part of a menu looks like a
+    valid smaller one, and every page after the break would be retired."""
+    primary = (state or {}).get("project-primary-data-key") or {}
+    params = {
+        "version-id": (primary.get("selectedProjectVersion") or {}).get("id"),
+        "lang": (primary.get("selectedProjectLanguage") or {}).get("code"),
+    }
+    params = {k: v for k, v in params.items() if v}
+    base = _api_url(root_url, state, _TREE_PAGE_PATH)
+    nodes: list[dict] = []
+    cursors: set[str] = set()
+    while True:
+        try:
+            data = json.loads(await scraper.get_raw(
+                f"{base}?{urlencode(params)}" if params else base))
+            result = data["result"]
+            items = result["items"]
+            nodes += [n for n in items if n["id"]]
+        except Exception:
+            if not cursors:
+                return None
+            raise
+        if not result.get("hasNext"):
+            return _nest(nodes)
+        cursor = result.get("nextCursor")
+        if not cursor or cursor in cursors or len(cursors) >= _MAX_TREE_PAGES:
+            raise ValueError(
+                f"Category tree of {root_url} can't be read to its end: "
+                f"stopped after {len(nodes)} entries"
+            )
+        cursors.add(cursor)
+        params["after"] = cursor
 
 
 class Document360Profile:
@@ -221,11 +280,14 @@ class Document360Profile:
             html = await scraper.get_raw(root_url)
         except Exception:
             return []
-        try:
-            tree = json.loads(await scraper.get_raw(
-                _tree_api_url(root_url, _extract_state(html))))
-        except Exception:
-            tree = None
+        state = _extract_state(html)
+        tree = await _fetch_paged_tree(root_url, state, scraper)
+        if not tree or not tree["children"]:
+            try:
+                tree = json.loads(await scraper.get_raw(
+                    _api_url(root_url, state, _TREE_PATH)))
+            except Exception:
+                tree = None
         toc = parse_document360_tree(tree, root_url) if tree else []
         # Older reader builds have no tree endpoint but embed the nav in the page.
         return toc or parse_document360_nav(html, root_url)
