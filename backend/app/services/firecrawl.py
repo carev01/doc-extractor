@@ -2657,7 +2657,10 @@ class FirecrawlService:
             )
             .values(removed_at=now, removal_run_id=run_id)
         )
-        # Re-added → clear the removal flag.
+        # Re-added → clear the removal flag, and announce each page the scrape
+        # didn't already (it writes a row only when the content changed): the feed
+        # last called it removed, so a consumer would never restore it.
+        await change_log.record_returns(db, source_id=source_id, run_id=run_id)
         await db.execute(
             update(Article)
             .where(

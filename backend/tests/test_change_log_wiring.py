@@ -97,3 +97,51 @@ async def test_reconcile_removals_emits_removed_change(session):
     assert len(rows) == 1
     assert rows[0].article_id == art.id
     assert rows[0].topic_key == "https://x/gone"
+
+
+# ── a removed page that comes back ───────────────────────────────────────────
+# The reconcile clears removed_at when a page is in the TOC again. A page whose
+# text hadn't changed got no outbox row at all, so a feed consumer kept it
+# deleted: 400 live articles in 19 sources on 2026-12-28.
+
+async def _removed_article_back_in_toc(session, source, *, linked: bool):
+    from datetime import datetime, timezone
+    from app.models.toc import TOCEntry
+    te = TOCEntry(source_id=source.id, title="Back", url="https://x/back", level=0,
+                  sort_order=0, is_article=True)
+    session.add(te); await session.flush()
+    then = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    art = Article(
+        source_id=source.id, title="Back", source_url="https://x/back",
+        topic_key="https://x/back", content_markdown="# Back", content_hash="h",
+        toc_entry_id=te.id if linked else None, removed_at=then, content_changed_at=then,
+    )
+    session.add(art); await session.commit()
+    return art, then
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_returned_page_is_announced_to_the_feed(session, linked):
+    source, run = await _seed(session)
+    art, then = await _removed_article_back_in_toc(session, source, linked=linked)
+    await FirecrawlService()._reconcile_removals(session, source.id, run.id)
+    await session.refresh(art)
+    assert art.removed_at is None
+    rows = (await session.execute(select(ContentChange))).scalars().all()
+    assert [(r.change_type, r.article_id, r.run_id) for r in rows] == [("added", art.id, run.id)]
+    assert art.content_changed_at == rows[0].created_at > then
+
+    # A second reconcile finds nothing returned and announces nothing.
+    await FirecrawlService()._reconcile_removals(session, source.id, run.id)
+    assert len((await session.execute(select(ContentChange))).scalars().all()) == 1
+
+
+async def test_returned_page_that_also_changed_is_announced_once(session):
+    from app.services import change_log
+    source, run = await _seed(session)
+    art, _ = await _removed_article_back_in_toc(session, source, linked=True)
+    await change_log.record_change(session, article=art, change_type="updated", run_id=run.id)
+    await session.commit()
+    await FirecrawlService()._reconcile_removals(session, source.id, run.id)
+    rows = (await session.execute(select(ContentChange))).scalars().all()
+    assert [r.change_type for r in rows] == ["updated"]
