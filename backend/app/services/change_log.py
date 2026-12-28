@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.models.article import Article
 from app.models.content_change import ChangeType, ContentChange
@@ -61,6 +62,29 @@ async def record_change(
     )
     article.content_changed_at = now
     article.content_changed_basis = BASIS_EXACT
+
+
+async def record_returns(
+    db: AsyncSession, *, source_id: uuid.UUID, run_id: uuid.UUID
+) -> None:
+    """Append an ``added`` row for each removed article of *source_id* that is back
+    in the TOC and has no row from this run yet. Call before ``removed_at`` is
+    cleared; caller commits."""
+    already = select(ContentChange.article_id).where(
+        ContentChange.run_id == run_id, ContentChange.article_id.isnot(None))
+    returned = (await db.execute(
+        select(Article)
+        .options(load_only(Article.source_id, Article.content_hash, Article.topic_key))
+        .where(
+            Article.source_id == source_id,
+            Article.toc_entry_id.isnot(None),
+            Article.removed_at.isnot(None),
+            Article.id.not_in(already),
+        )
+    )).scalars().all()
+    for article in returned:
+        await record_change(
+            db, article=article, change_type=ChangeType.ADDED.value, run_id=run_id)
 
 
 async def record_removals(

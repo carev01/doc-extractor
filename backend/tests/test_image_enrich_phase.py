@@ -352,3 +352,23 @@ async def test_svg_diagram_is_rasterized_and_described(factory):
         assert img.is_meaningful is True and img.description == "A responsibility matrix."
         art = await s.get(Article, art_id)
         assert "> **Figure:** A responsibility matrix." in art.content_markdown
+
+
+async def test_removed_article_is_described_but_not_announced(factory):
+    # An image run after an extraction reaches the pages that extraction removed;
+    # an 'updated' row behind the 'removed' one would bring them back for a feed
+    # consumer.
+    from datetime import datetime, timezone
+    src_id, art_id, run_id = await _seed_article_with_image(factory, img_bytes=_noise_png(400, 300))
+    async with factory() as s:
+        (await s.get(Article, art_id)).removed_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
+        await s.commit()
+
+    async def fake_describe(data, alt, **kw):
+        return Desc(text="A topology diagram.", kind="diagram")
+
+    await enrich_run_images_via(factory, src_id, run_id, fake_describe)
+    async with factory() as s:
+        art = await s.get(Article, art_id)
+        assert "> **Figure:** A topology diagram." in art.content_markdown
+        assert (await s.execute(select(ContentChange))).scalars().all() == []

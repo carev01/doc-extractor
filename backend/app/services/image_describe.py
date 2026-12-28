@@ -667,7 +667,10 @@ async def enrich_run_images(db: AsyncSession, source_id: uuid.UUID, run_id: uuid
                 touched[article.id][1] = True
                 described += 1
             for article, changed in touched.values():
-                if changed:
+                # A removed page's caption is stored but not announced: a row after
+                # its 'removed' one would bring it back for a feed consumer. If the
+                # page returns, the reconcile announces it with the caption in.
+                if changed and article.removed_at is None:
                     await change_log.record_change(
                         db, article=article, change_type="updated", run_id=run_id)
             await db.commit()
